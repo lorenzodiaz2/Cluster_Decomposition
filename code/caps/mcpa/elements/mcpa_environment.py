@@ -157,6 +157,11 @@ class MCPA_Environment(General_Environment):
 
 
     def _set_capacities(self):
+        # capacity_max (facoltativo, prova di scala): capacità dei nodi interni intera e uniforme in
+        # [resources_capacity, capacity_max]; si estrae dopo le coppie OD, quindi le coppie restano quelle dello stesso seed
+        capacity_max = self.family_params.get("capacity_max")
+        if capacity_max is not None and (self.capacity_delta > 0 or capacity_max < self.resources_capacity):
+            raise ValueError("capacity_max richiede capacity_delta = 0 e capacity_max >= resources_capacity")
         od_nodes = {node for od_pair in self.elements for node in (od_pair.src, od_pair.dst)}
         V = list(self.G.nodes)
         for v in V:
@@ -169,7 +174,9 @@ class MCPA_Environment(General_Environment):
 
         for v in V:
             if v not in od_nodes:
-                if self.capacity_delta > 0:
+                if capacity_max is not None:
+                    self.G.nodes[v]["capacity"] = self.rng.randint(self.resources_capacity, capacity_max)
+                elif self.capacity_delta > 0:
                     delta = self.rng.randint(-self.capacity_delta, self.capacity_delta)
                     self.G.nodes[v]["capacity"] = max(1, self.resources_capacity + delta)
                 else:

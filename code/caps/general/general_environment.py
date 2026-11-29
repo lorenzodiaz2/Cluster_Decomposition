@@ -137,7 +137,10 @@ class General_Environment(ABC):
         if self.n_quadrants == 1:
             self.quadrants = [((0, 0), (self.grid_side - 1, self.grid_side - 1))]
         else:
-            self.quadrants = set_replicated_quadrants(self.grid_side, self.n_quadrants, self.offset)
+            # offset diversi per confine (prova di scala, gruppi di blocchi accoppiati): solo se l'istanza li dichiara
+            row_offsets, col_offsets = self.family_params.get("row_offsets"), self.family_params.get("col_offsets")
+            boundary_offsets = (row_offsets, col_offsets) if row_offsets is not None or col_offsets is not None else None
+            self.quadrants = set_replicated_quadrants(self.grid_side, self.n_quadrants, self.offset, boundary_offsets)
 
 
 

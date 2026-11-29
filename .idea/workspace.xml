@@ -4,8 +4,12 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="78a00ca3-0ef7-4ca6-964d-30ff4dbae609" name="Changes" comment="similarity and nj code refactor">
+    <list default="true" id="78a00ca3-0ef7-4ca6-964d-30ff4dbae609" name="Changes" comment="cpa scale refactor">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/caps/general/general_environment.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/general/general_environment.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/caps/mcpa/elements/mcpa_environment.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/mcpa/elements/mcpa_environment.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/main.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/utils/grid_utils.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/utils/grid_utils.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -36,23 +40,23 @@
 }</component>
   <component name="NextEditCompletionFeaturesState">
     <decayedCancelled>
-      <entry key="MS100" value="1.0000012951214299" />
-      <entry key="MS500" value="1.1723811191925253" />
-      <entry key="S2" value="2.8039982305087574" />
-      <entry key="S5" value="3.9064626744970106" />
-      <entry key="S10" value="4.409189504449268" />
-      <entry key="S30" value="4.792364562281978" />
-      <entry key="S60" value="4.894783581490861" />
-      <entry key="M2" value="4.947037336938018" />
-      <entry key="M5" value="4.978729246556896" />
-      <entry key="M10" value="4.989350289979744" />
-      <entry key="M15" value="4.992897004284266" />
-      <entry key="M30" value="4.996446906659539" />
-      <entry key="H1" value="4.998228114357231" />
-      <entry key="H2" value="5.012116663565503" />
-      <entry key="H4" value="5.6714149170650066" />
-      <entry key="D1" value="30.747136626917847" />
-      <entry key="W1" value="67.75996537786834" />
+      <entry key="MS100" value="1.00000000000028" />
+      <entry key="MS500" value="1.0030860988744663" />
+      <entry key="S2" value="1.2356961339795598" />
+      <entry key="S5" value="1.5609717402652423" />
+      <entry key="S10" value="1.7489804672120912" />
+      <entry key="S30" value="1.9081484177215096" />
+      <entry key="S60" value="1.9529682144339913" />
+      <entry key="M2" value="1.9762009088471446" />
+      <entry key="M5" value="1.990411639846978" />
+      <entry key="M10" value="1.9960415520435575" />
+      <entry key="M15" value="2.0130566218830515" />
+      <entry key="M30" value="2.3106906677960293" />
+      <entry key="H1" value="3.3679664753140335" />
+      <entry key="H2" value="4.865650384043644" />
+      <entry key="H4" value="6.259216326179372" />
+      <entry key="D1" value="22.34093122145349" />
+      <entry key="W1" value="41.871547499448184" />
     </decayedCancelled>
     <decayedSelected>
       <entry key="MS100" value="0.0" />
@@ -63,34 +67,34 @@
       <entry key="S30" value="0.0" />
       <entry key="S60" value="0.0" />
       <entry key="M2" value="0.0" />
-      <entry key="M5" value="1.3046486700909052E-211" />
-      <entry key="M10" value="3.6119920682234405E-106" />
-      <entry key="M15" value="5.07182809726401E-71" />
-      <entry key="M30" value="7.121676837138845E-36" />
-      <entry key="H1" value="2.6686470049706538E-18" />
-      <entry key="H2" value="1.6335994016192144E-9" />
-      <entry key="H4" value="4.041781045058251E-5" />
-      <entry key="D1" value="0.1852516694628818" />
-      <entry key="W1" value="0.7859494060189689" />
+      <entry key="M5" value="3.1017498388149904E-130" />
+      <entry key="M10" value="1.7611785368936874E-65" />
+      <entry key="M15" value="6.769172624751133E-44" />
+      <entry key="M30" value="2.6017633683237086E-22" />
+      <entry key="H1" value="1.6129982542841458E-11" />
+      <entry key="H2" value="4.016214952270541E-6" />
+      <entry key="H4" value="0.0020040496381752973" />
+      <entry key="D1" value="0.3550733511995693" />
+      <entry key="W1" value="0.862501234950982" />
     </decayedSelected>
     <decayedShown>
-      <entry key="MS100" value="0.9726562047532142" />
-      <entry key="MS500" value="1.1657116512396053" />
-      <entry key="S2" value="2.7995243627604594" />
-      <entry key="S5" value="3.9039034361551628" />
-      <entry key="S10" value="4.4077336072039195" />
-      <entry key="S30" value="4.79183438941213" />
-      <entry key="S60" value="4.894512492038091" />
-      <entry key="M2" value="4.946900260401058" />
-      <entry key="M5" value="4.978674044266042" />
-      <entry key="M10" value="4.98932262654871" />
-      <entry key="M15" value="4.992878548130409" />
-      <entry key="M30" value="4.9964376716430365" />
-      <entry key="H1" value="4.998223495066113" />
-      <entry key="H2" value="5.012114279201515" />
-      <entry key="H4" value="5.671451873367444" />
-      <entry key="D1" value="30.932355125129515" />
-      <entry key="W1" value="68.54589919795824" />
+      <entry key="MS100" value="0.03983001960376051" />
+      <entry key="MS500" value="0.526877542468268" />
+      <entry key="S2" value="1.0631386586683107" />
+      <entry key="S5" value="1.47524374926236" />
+      <entry key="S10" value="1.7015442036209392" />
+      <entry key="S30" value="1.8910640875560991" />
+      <entry key="S60" value="1.9442478831224432" />
+      <entry key="M2" value="1.9717946316307116" />
+      <entry key="M5" value="1.9886378550692976" />
+      <entry key="M10" value="1.9951524489631705" />
+      <entry key="M15" value="2.0124596769479264" />
+      <entry key="M30" value="2.3103558538365965" />
+      <entry key="H1" value="3.3677347919621683" />
+      <entry key="H2" value="4.865493134983149" />
+      <entry key="H4" value="6.261118707165306" />
+      <entry key="D1" value="22.695943472831374" />
+      <entry key="W1" value="42.7340319620131" />
     </decayedShown>
   </component>
   <component name="ProjectColorInfo">{
@@ -138,7 +142,7 @@
       <recent name="C:\Users\utente\PycharmProjects\Cluster_Decomposition\clustering" />
     </key>
   </component>
-  <component name="RunManager" selected="Python.main">
+  <component name="RunManager" selected="LaTeX.tex">
     <configuration name="tex" type="LATEX_RUN_CONFIGURATION" factoryName="LaTeX configuration factory">
       <texify>
         <compiler>PDFLATEX</compiler>
@@ -172,13 +176,12 @@
         <env name="PYTHONUNBUFFERED" value="1" />
       </envs>
       <option name="SDK_HOME" value="" />
+      <option name="SDK_NAME" value="Python 3.12 (Cluster_Decomposition) (2)" />
       <option name="WORKING_DIRECTORY" value="" />
       <option name="IS_MODULE_SDK" value="false" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
       <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
-      <option name="RUN_TOOL" value="" />
-      <option name="RUN_AS_SCRIPT" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/code/main.py" />
       <option name="PARAMETERS" value="infeasible_attempts" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -197,13 +200,12 @@
         <env name="PYTHONUNBUFFERED" value="1" />
       </envs>
       <option name="SDK_HOME" value="" />
+      <option name="SDK_NAME" value="Python 3.12 (Cluster_Decomposition) (2)" />
       <option name="WORKING_DIRECTORY" value="" />
       <option name="IS_MODULE_SDK" value="false" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
       <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
-      <option name="RUN_TOOL" value="" />
-      <option name="RUN_AS_SCRIPT" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/code/main_cfl.py" />
       <option name="PARAMETERS" value="A B ablations_A" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -214,6 +216,7 @@
       <method v="2" />
     </configuration>
     <list>
+      <item itemvalue="LaTeX.tex" />
       <item itemvalue="Python.main" />
       <item itemvalue="Python.main_cfl" />
     </list>
@@ -285,7 +288,8 @@
       <workItem from="1795696521219" duration="3080000" />
       <workItem from="1795715661092" duration="4894000" />
       <workItem from="1795733267564" duration="7108000" />
-      <workItem from="1795773978089" duration="16183000" />
+      <workItem from="1795773978089" duration="17202000" />
+      <workItem from="1795856600808" duration="4562000" />
     </task>
     <task id="LOCAL-00001" summary="Major code refactor and new results">
       <option name="closed" value="true" />
@@ -479,7 +483,15 @@
       <option name="project" value="LOCAL" />
       <updated>1795818509012</updated>
     </task>
-    <option name="localTasksCounter" value="25" />
+    <task id="LOCAL-00025" summary="cpa scale refactor">
+      <option name="closed" value="true" />
+      <created>1795827173443</created>
+      <option name="number" value="00025" />
+      <option name="presentableId" value="LOCAL-00025" />
+      <option name="project" value="LOCAL" />
+      <updated>1795827173443</updated>
+    </task>
+    <option name="localTasksCounter" value="26" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -518,7 +530,8 @@
     <MESSAGE value="minor modifications in runner cfl" />
     <MESSAGE value="similarity and nj scale test" />
     <MESSAGE value="similarity and nj code refactor" />
-    <option name="LAST_COMMIT_MESSAGE" value="similarity and nj code refactor" />
+    <MESSAGE value="cpa scale refactor" />
+    <option name="LAST_COMMIT_MESSAGE" value="cpa scale refactor" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/Thesis$main_cfl.coverage" NAME="main_cfl Coverage Results" MODIFIED="1795220253691" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="" />

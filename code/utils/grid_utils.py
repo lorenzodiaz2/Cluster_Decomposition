@@ -9,10 +9,38 @@ def blocks_per_side(n_quadrants: int) -> int:
     return max(2, math.isqrt(n_quadrants - 1) + 1)
 
 
-def set_replicated_quadrants(grid_side, n_quadrants, off):
+def set_replicated_quadrants(grid_side, n_quadrants, off, boundary_offsets=None):
+    """
+    boundary_offsets (facoltativo, solo con più di 9 quadranti): coppia (offset dei confini tra righe di quadranti,
+    offset dei confini tra colonne), ciascuno una lista di m - 1 interi, uno per confine, con lo stesso significato di
+    off (negativo: righe libere; >= 0: righe in comune). Una lista None vale off su tutti i confini. Se le due
+    direzioni hanno un numero diverso di righe libere, quelle in avanzo restano come margine sul bordo. Senza
+    boundary_offsets la divisione è quella di sempre, con lo stesso off su tutti i confini.
+    """
     left_up = (0, 0)
     right_down = (grid_side - 1, grid_side - 1)
     quadrants: list[Quadrant] = []
+
+    if boundary_offsets is not None:
+        if n_quadrants <= 9:
+            raise ValueError("offset per confine disponibili solo con più di 9 quadranti")
+        m = blocks_per_side(n_quadrants)
+        row_offsets, col_offsets = boundary_offsets
+        row_offsets = [off] * (m - 1) if row_offsets is None else list(row_offsets)
+        col_offsets = [off] * (m - 1) if col_offsets is None else list(col_offsets)
+        if len(row_offsets) != m - 1 or len(col_offsets) != m - 1:
+            raise ValueError(f"servono {m - 1} offset per direzione (uno per confine), non {len(row_offsets)} e {len(col_offsets)}")
+        # la griglia è quadrata: se una direzione ha meno righe libere dell'altra, le righe in avanzo restano come
+        # margine sul bordo (in fondo o a destra), fuori dai quadranti, così i quadranti hanno lo stesso lato nelle due
+        # direzioni (con la griglia allargata come in D8, esattamente n0 x n0)
+        row_gaps = sum(-o for o in row_offsets if o < 0)
+        col_gaps = sum(-o for o in col_offsets if o < 0)
+        max_gaps = max(row_gaps, col_gaps)
+        row_intervals = _split_interval_offsets(0, grid_side - 1 - (max_gaps - row_gaps), row_offsets)
+        col_intervals = _split_interval_offsets(0, grid_side - 1 - (max_gaps - col_gaps), col_offsets)
+        return [((r_start, c_start), (r_end, c_end))
+                for (r_start, r_end) in row_intervals
+                for (c_start, c_end) in col_intervals]   # come _divide_by_m2: m x m quadranti, per righe
 
     if n_quadrants <= 4:
         quadrants = _divide_by_4(left_up, right_down, off)
@@ -134,6 +162,40 @@ def _split_interval_k(start: int, end: int, k: int, offset: int) -> list[Interva
         s, e = intervals[i]
         intervals[i] = (s, min(end, e + overlap))
 
+    return intervals
+
+
+def _split_interval_offsets(start: int, end: int, offsets: list[int]) -> list[Interval]:
+    """
+    Come _split_interval_k, ma con un offset per ogni confine (len(offsets) + 1 intervalli). Prima si tolgono le righe
+    libere dei confini con offset negativo e il resto si divide in parti uguali; poi, sui confini con offset >= 0,
+    l'intervallo a sinistra si estende di offset + 1 (righe in comune). Con tutti gli offset uguali dà gli stessi
+    intervalli di _split_interval_k.
+    """
+    k = len(offsets) + 1
+    if end < start:
+        raise ValueError("empty interval")
+    length = end - start + 1
+    gaps = [-o if o < 0 else 0 for o in offsets]
+    usable = length - sum(gaps)
+    if usable < k:
+        raise ValueError(f"offset {offsets} troppo negativi: non c'è spazio per {k} blocchi in [{start},{end}]")
+
+    base, rem = divmod(usable, k)
+    sizes = [base + (1 if i < rem else 0) for i in range(k)]
+
+    intervals: list[Interval] = []
+    cur = start
+    for i, sz in enumerate(sizes):
+        s = cur
+        e = s + sz - 1
+        intervals.append((s, e))
+        cur = e + 1 + (gaps[i] if i < k - 1 else 0)
+
+    for i, o in enumerate(offsets):
+        if o >= 0:
+            s, e = intervals[i]
+            intervals[i] = (s, min(end, e + o + 1))
     return intervals
 
 

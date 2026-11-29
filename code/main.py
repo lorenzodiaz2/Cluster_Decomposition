@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 from dataclasses import replace
 
 from caps.mcpa.scalability.mcpa_runner import MCPA_Runner, MCPA_Instance_Settings
@@ -63,6 +64,29 @@ SCALE_OFFSETS = [-1, 0, 1]
 SCALE_SEEDS = range(3)
 OUT_SCALE = "results/mcpa/scale_test"
 SCALE_NODEFILE_GB = 10      # soglia di Gurobi (NodefileStart) per spostare su disco i nodi dell'albero
+
+# offset casuali per linea (Task 6c): ognuna delle m - 1 linee di confine orizzontali e delle m - 1 verticali prende un
+# offset estratto con la stessa probabilità dall'insieme del lotto; i blocchi accoppiati formano gruppi rettangolari di
+# dimensione casuale. Griglia allargata di una riga per ogni linea libera (D8): blocchi sempre BASE_GRID_SIDE x
+# BASE_GRID_SIDE. L'insieme {0, 1} e {0, 1, 2} restano per dopo (decisione del leader del 29/11/2026)
+RANDOM_OFFSET_SETS = [(-1, 0), (-1, 0, 1)]
+RANDOM_Q = [25, 49, 81]
+RANDOM_SEEDS = range(3)
+OUT_SCALE_RANDOM = "results/mcpa/scale_random"
+
+# secondo asse della prova di scala (Task 6b, sospeso il 29/11/2026: sostituito dagli offset casuali), due lotti:
+# - gruppi: una riga e una colonna libere ogni GROUPS_SIZE blocchi, confini in comune (offset interno) dentro il gruppo,
+#   quindi gruppi indipendenti di GROUPS_SIZE x GROUPS_SIZE blocchi accoppiati; griglia allargata come in D8
+# - capacità: nodi interni con capacità intera uniforme in [5, CAP56_MAX], stesse istanze (stesse coppie OD) di
+#   campaign_scale() con offset 0 e 1
+GROUPS_Q = [81]
+GROUPS_SIZE = 3
+GROUPS_INNER_OFFSETS = [0, 1]
+GROUPS_SEEDS = range(1)
+OUT_SCALE_GROUPS = "results/mcpa/scale_groups"
+CAP56_MAX = 6
+CAP56_OFFSETS = [0, 1]
+OUT_SCALE_CAP56 = "results/mcpa/scale_cap56"
 
 
 def _quadrant_settings(q: int, offset: int, seed: int, **kw) -> MCPA_Instance_Settings:
@@ -155,6 +179,94 @@ def campaign_scale() -> list[MCPA_Instance_Settings]:
 
 def block_label_scale(st: MCPA_Instance_Settings) -> str:
     return f"scale q={st.n_quadrants} offset={st.offset}"
+
+
+def group_boundary_offsets(q: int, group_size: int, inner_offset: int) -> list[int]:
+    """Offset dei m - 1 confini (uguali per righe e colonne): -1 tra un gruppo e l'altro, inner_offset dentro il gruppo."""
+    m = blocks_per_side(q)
+    if m ** 2 != q or m % group_size != 0:
+        raise ValueError(f"q = {q}: servono m x m blocchi con m multiplo di {group_size}")
+    return [-1 if (i + 1) % group_size == 0 else inner_offset for i in range(m - 1)]
+
+
+def campaign_scale_groups() -> list[MCPA_Instance_Settings]:
+    # q x offset interno x seed; offset = offset interno (per l'analisi), i confini veri sono in family_params
+    settings = []
+    for s in GROUPS_SEEDS:
+        for q in GROUPS_Q:
+            for o in GROUPS_INNER_OFFSETS:
+                offsets = group_boundary_offsets(q, GROUPS_SIZE, o)
+                # D8: le righe libere si aggiungono alla griglia, così ogni blocco resta BASE_GRID_SIDE x BASE_GRID_SIDE
+                grid_side = blocks_per_side(q) * BASE_GRID_SIDE + sum(-x for x in offsets if x < 0)
+                settings.append(replace(_quadrant_settings(q, o, s), grid_side=grid_side,
+                                        family_params={"row_offsets": offsets, "col_offsets": offsets}))
+    return _independent_seeds(settings)
+
+
+def block_label_groups(st: MCPA_Instance_Settings) -> str:
+    return f"scale gruppi {GROUPS_SIZE}x{GROUPS_SIZE} q={st.n_quadrants} offset interno={st.offset}"
+
+
+def campaign_scale_cap56() -> list[MCPA_Instance_Settings]:
+    # le istanze di campaign_scale() con offset 0 e 1, già con il loro seed: si aggiunge solo capacity_max, quindi le
+    # coppie OD sono le stesse e cambiano solo le capacità dei nodi interni (confronto istanza per istanza)
+    return [replace(st, family_params={"capacity_max": CAP56_MAX})
+            for st in campaign_scale() if st.offset in CAP56_OFFSETS]
+
+
+def block_label_cap56(st: MCPA_Instance_Settings) -> str:
+    return f"scale capacità [5,{CAP56_MAX}] q={st.n_quadrants} offset={st.offset}"
+
+
+def random_boundary_offsets(q: int, offset_set: tuple[int, ...], replica: int) -> tuple[list[int], list[int]]:
+    """
+    Offset delle m - 1 linee di confine orizzontali e delle m - 1 verticali, ciascuno estratto con la stessa probabilità
+    da offset_set. Generatore con seed derivato da (q, insieme, replica): le estrazioni sono riproducibili e non
+    dipendono dal seed dell'istanza (che a sua volta dipende da queste liste, tramite family_params).
+    """
+    m = blocks_per_side(q)
+    if m ** 2 != q:
+        raise ValueError(f"q = {q} non è un quadrato perfetto")
+    key = json.dumps({"q": q, "offset_set": list(offset_set), "replica": replica}, sort_keys=True)
+    rng = random.Random(int(hashlib.sha1(key.encode()).hexdigest(), 16) % (2 ** 31))
+    rows = [rng.choice(offset_set) for _ in range(m - 1)]
+    cols = [rng.choice(offset_set) for _ in range(m - 1)]
+    return rows, cols
+
+
+def campaign_scale_random() -> list[MCPA_Instance_Settings]:
+    # seed x q x insieme di offset = 3 x 3 x 2 = 18 istanze; seed all'esterno, come in campaign_scale().
+    # Il campo offset vale 0 ma non conta: i confini veri sono in family_params (row_offsets, col_offsets);
+    # offset_set è l'etichetta del lotto, per l'analisi (--by n_quadrants param_offset_set)
+    settings = []
+    for s in RANDOM_SEEDS:
+        for q in RANDOM_Q:
+            for offset_set in RANDOM_OFFSET_SETS:
+                rows, cols = random_boundary_offsets(q, offset_set, s)
+                gaps = max(sum(-x for x in rows if x < 0), sum(-x for x in cols if x < 0))
+                grid_side = blocks_per_side(q) * BASE_GRID_SIDE + gaps   # D8 (la direzione con meno righe libere ha un margine)
+                label = "{" + ", ".join(str(o) for o in offset_set) + "}"
+                settings.append(replace(_quadrant_settings(q, 0, s), grid_side=grid_side,
+                                        family_params={"row_offsets": rows, "col_offsets": cols, "offset_set": label}))
+    return _independent_seeds(settings)
+
+
+def block_label_random(st: MCPA_Instance_Settings) -> str:
+    return f"scale offset casuali {st.family_params['offset_set']} q={st.n_quadrants}"
+
+
+def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_fn) -> None:
+    """Lotti della prova di scala: similarità veloce e NodefileStart solo qui; le altre campagne restano come sono."""
+    import gurobipy as gp
+    implementation.configure(fast_similarity=True)
+    # oltre SCALE_NODEFILE_GB di memoria per i nodi dell'albero Gurobi li scrive su disco (nella cartella corrente)
+    # invece di esaurire la RAM: a q = 81 il modello completo usava già 13.5 GB dopo 300 s
+    gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
+    try:
+        MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, label_fn=label_fn)
+    finally:
+        gp.setParam("NodefileStart", gp.GRB.INFINITY)
+        implementation.configure(fast_similarity=False)
 
 
 def campaign_tuning() -> list[MCPA_Instance_Settings]:
@@ -406,9 +518,10 @@ if __name__ == '__main__':
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B; rilanciando riprende dai run non ancora completati
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: tuning, tuning_similarity, A, B, ablations_A, infeasible_attempts, "
-                             "scale (default: A B)")
+                             "scale, scale_random, scale_groups, scale_cap56 (default: A B)")
     args = parser.parse_args()
-    valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale")
+    valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
+             "scale_random", "scale_groups", "scale_cap56")
     invalid = [c for c in args.campaign if c not in valid]
     if invalid:
         parser.error(f"campagne non valide: {invalid} (scegliere tra {', '.join(valid)})")
@@ -458,15 +571,13 @@ if __name__ == '__main__':
         elif campaign == "ablations_A":
             run_ablations_A(MCPA_Runner(OUT_A, threads=THREADS))
         elif campaign == "scale":
-            # solo per questa campagna: le altre restano con l'implementazione con cui sono state fatte
-            import gurobipy as gp
-            implementation.configure(fast_similarity=True)
-            # oltre SCALE_NODEFILE_GB di memoria per i nodi dell'albero Gurobi li scrive su disco (nella cartella
-            # corrente) invece di esaurire la RAM: a q = 81 il modello completo usava già 13.5 GB dopo 300 s
-            gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
-            MCPA_Runner(OUT_SCALE, threads=THREADS).run_all(campaign_scale(), label_fn=block_label_scale)
-            gp.setParam("NodefileStart", gp.GRB.INFINITY)
-            implementation.configure(fast_similarity=False)
+            run_scale(OUT_SCALE, campaign_scale(), block_label_scale)
+        elif campaign == "scale_random":
+            run_scale(OUT_SCALE_RANDOM, campaign_scale_random(), block_label_random)
+        elif campaign == "scale_groups":
+            run_scale(OUT_SCALE_GROUPS, campaign_scale_groups(), block_label_groups)
+        elif campaign == "scale_cap56":
+            run_scale(OUT_SCALE_CAP56, campaign_scale_cap56(), block_label_cap56)
 
 
 
