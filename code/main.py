@@ -255,18 +255,54 @@ def block_label_random(st: MCPA_Instance_Settings) -> str:
     return f"scale offset casuali {st.family_params['offset_set']} q={st.n_quadrants}"
 
 
-def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_fn) -> None:
-    """Lotti della prova di scala: similarità veloce e NodefileStart solo qui; le altre campagne restano come sono."""
+def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_fn, run_global: bool = True) -> None:
+    """
+    Lotti della prova di scala: similarità veloce e NodefileStart solo qui; le altre campagne restano come sono.
+    run_global = False: run "solo euristica" che riusano il modello completo già risolto nella stessa cartella; se per
+    un'istanza manca il run di riferimento ci si ferma prima di iniziare (altrimenti il runner scriverebbe una riga di
+    errore, che alla ripresa verrebbe saltata).
+    """
     import gurobipy as gp
+    runner = MCPA_Runner(out_dir, threads=THREADS)
+    if not run_global:
+        # serve un run di riferimento senza errori e con il file d'istanza salvato
+        def usable(instance_id):
+            ref = runner.global_references.get(instance_id)
+            return (ref is not None and not ref.get("error") and not ref.get("global_error")
+                    and os.path.isfile(os.path.join(runner.instances_dir, f"{instance_id}.json.gz")))
+        missing = [st.instance_id for st in settings_list if not usable(st.instance_id)]
+        if missing:
+            raise SystemExit(f"{out_dir}: manca un run di riferimento utilizzabile (con il modello completo, senza errori e "
+                             f"con il file d'istanza) per {len(missing)} istanze (per esempio {missing[0]}): finire prima "
+                             f"la campagna di riferimento")
     implementation.configure(fast_similarity=True)
     # oltre SCALE_NODEFILE_GB di memoria per i nodi dell'albero Gurobi li scrive su disco (nella cartella corrente)
     # invece di esaurire la RAM: a q = 81 il modello completo usava già 13.5 GB dopo 300 s
     gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
     try:
-        MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, label_fn=label_fn)
+        runner.run_all(settings_list, run_global=run_global, label_fn=label_fn)
     finally:
         gp.setParam("NodefileStart", gp.GRB.INFINITY)
         implementation.configure(fast_similarity=False)
+
+
+# ----- repair per componenti (workflow/specs/repair-components.md, Task 3) -----
+# run "solo euristica" con repair_mode = "components" sulle istanze già risolte: le 18 di scale_random (prova
+# principale) e, come controllo, le 3 di scale con offset 0 e primo seed (attesa: una sola componente, risultati
+# identici al repair attuale)
+
+def campaign_repair_components_random() -> list[MCPA_Instance_Settings]:
+    return [replace(st, repair_mode="components") for st in campaign_scale_random()]
+
+
+def campaign_repair_components_control() -> list[MCPA_Instance_Settings]:
+    first_seed = campaign_scale()[:len(SCALE_Q) * len(SCALE_OFFSETS)]   # campaign_scale() ha il seed all'esterno
+    return [replace(st, repair_mode="components") for st in first_seed if st.offset == 0]
+
+
+def block_label_repair(st: MCPA_Instance_Settings) -> str:
+    what = st.family_params.get("offset_set", f"offset={st.offset}")
+    return f"repair componenti {what} q={st.n_quadrants}"
 
 
 def campaign_tuning() -> list[MCPA_Instance_Settings]:
@@ -518,10 +554,10 @@ if __name__ == '__main__':
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B; rilanciando riprende dai run non ancora completati
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: tuning, tuning_similarity, A, B, ablations_A, infeasible_attempts, "
-                             "scale, scale_random, scale_groups, scale_cap56 (default: A B)")
+                             "scale, scale_random, scale_groups, scale_cap56, repair_components (default: A B)")
     args = parser.parse_args()
     valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
-             "scale_random", "scale_groups", "scale_cap56")
+             "scale_random", "scale_groups", "scale_cap56", "repair_components")
     invalid = [c for c in args.campaign if c not in valid]
     if invalid:
         parser.error(f"campagne non valide: {invalid} (scegliere tra {', '.join(valid)})")
@@ -572,6 +608,9 @@ if __name__ == '__main__':
             run_ablations_A(MCPA_Runner(OUT_A, threads=THREADS))
         elif campaign == "scale":
             run_scale(OUT_SCALE, campaign_scale(), block_label_scale)
+        elif campaign == "repair_components":
+            run_scale(OUT_SCALE_RANDOM, campaign_repair_components_random(), block_label_repair, run_global=False)
+            run_scale(OUT_SCALE, campaign_repair_components_control(), block_label_repair, run_global=False)
         elif campaign == "scale_random":
             run_scale(OUT_SCALE_RANDOM, campaign_scale_random(), block_label_random)
         elif campaign == "scale_groups":

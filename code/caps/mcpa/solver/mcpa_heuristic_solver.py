@@ -17,16 +17,22 @@ class MCPA_Heuristic_Solver(General_Solver):
         od_pairs: list[OD_Pair],
         critical_resources: MCPA_Critical_Resources | None = None,
         time_limit: int | None = 1800,
-        verbose : bool | None = False
+        verbose : bool | None = False,
+        scope: set | None = None,
+        initial_release: bool = True
     ):
         super().__init__(time_limit, verbose)
+        # repair per componenti (caps/general/component_repair.py): scope = coppie OD della componente, il modello contiene
+        # solo quelle; initial_release = False perché il rilascio lo gestisce il repair per componenti. Con i valori di
+        # default è il repair di sempre
+        self.scope = scope
 
         self.P = None
         self.K = None
         self.E = None
         self.x = None
         self.critical_resources = critical_resources
-        if critical_resources:
+        if critical_resources and initial_release:
             if not critical_resources.is_initially_feasible:
                 self.critical_resources.release_units()
         self.G = G
@@ -52,13 +58,19 @@ class MCPA_Heuristic_Solver(General_Solver):
         return after > before
 
 
+    def _repair_od_pairs(self):
+        """Coppie OD del modello di riparazione: tutte quelle con agenti rilasciati, o solo quelle della componente."""
+        ods = self.critical_resources.critical_od_pairs
+        return ods if self.scope is None else [od for od in ods if od in self.scope]
+
+
     def _set_objective(self):
         self.m.setObjective(gp.quicksum(self.x[od_pair.id, j] * (len(p.visits) - self.SP[od_pair.src, od_pair.dst]) for (od_pair, j), p in self.P.items()), GRB.MINIMIZE)
 
 
     def _set_variables(self):
         if self.critical_resources:
-            self.P = {(od_pair, j): p for od_pair in self.critical_resources.critical_od_pairs for j, p in enumerate(od_pair.all_paths) if all(self.critical_resources.left_caps.get((v, t), self.G.nodes[v]["capacity"]) > 0 for t, v in enumerate(p.visits))}
+            self.P = {(od_pair, j): p for od_pair in self._repair_od_pairs() for j, p in enumerate(od_pair.all_paths) if all(self.critical_resources.left_caps.get((v, t), self.G.nodes[v]["capacity"]) > 0 for t, v in enumerate(p.visits))}
         else:
             self.P = {(od_pair, j): p for od_pair in self.od_pairs for j, p in enumerate(od_pair.all_paths)}
 
@@ -75,7 +87,7 @@ class MCPA_Heuristic_Solver(General_Solver):
 
     def _set_constraints(self):
         if self.critical_resources:
-            self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for j in self.K[od_pair]) == sum(1 for a in od_pair.agents if a in self.critical_resources.released_units) for od_pair in self.critical_resources.critical_od_pairs)
+            self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for j in self.K[od_pair]) == sum(1 for a in od_pair.agents if a in self.critical_resources.released_units) for od_pair in self._repair_od_pairs())
             self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for (od_pair, j) in self.E[v, t]) <= self.critical_resources.left_caps.get((v, t), self.G.nodes[v]["capacity"]) for (v, t) in self.E.keys())
         else:
             self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for j in self.K[od_pair]) == len(od_pair.agents) for od_pair in self.od_pairs)
@@ -85,7 +97,7 @@ class MCPA_Heuristic_Solver(General_Solver):
 
     def _assign_solutions(self):
         if self.status == "OPTIMAL" and self.m.SolCount > 0:
-            not_assigned_agents = {od_pair.id: [a for a in od_pair.agents] for od_pair in self.od_pairs} if not self.critical_resources else {od_pair.id: [a for a in od_pair.agents if a in self.critical_resources.released_units] for od_pair in self.critical_resources.critical_od_pairs}
+            not_assigned_agents = {od_pair.id: [a for a in od_pair.agents] for od_pair in self.od_pairs} if not self.critical_resources else {od_pair.id: [a for a in od_pair.agents if a in self.critical_resources.released_units] for od_pair in self._repair_od_pairs()}
             for (od_pair, j), p in self.P.items():
                 n_agents = round(self.x[od_pair.id, j].X)
                 if n_agents > 0:

@@ -129,6 +129,39 @@ class MCPA_Critical_Resources(General_Critical_Resources):
     def _update_residuals(self):
         self.residuals = {(v, t): (self.capacities[v] - len(agents)) for (v, t), agents in self.agents_per_resource.items()}
 
+    # ----- repair per componenti (caps/general/component_repair.py) -----
+
+    def _entity_of_unit(self, agent: Agent) -> OD_Pair:
+        return self.od_by_agent[agent]
+
+    def _entity_key(self, od: OD_Pair) -> int:
+        return od.id
+
+    def _entity_option_resources(self, od: OD_Pair) -> set:
+        return {r for path_visits in self.paths_by_od[od] for r in self.resources_by_path[path_visits]}
+
+    def _violated_entities(self) -> set:
+        return {self.od_by_agent[a] for vr in self.violated_resources for a in self.agents_per_resource.get(vr, ())}
+
+    def _close_units(self, agents, state_before) -> None:
+        # gli agenti della componente risolta tornano carico fisso con il cammino appena assegnato
+        for a in agents:
+            for t, v in enumerate(a.path.visits):
+                self.agents_per_resource[(v, t)].add(a)
+            self.released_units.discard(a)
+            self.locked_units.add(a)
+
+    def _reopen_units(self, agents, state_before) -> None:
+        # gli agenti tornano rilasciati: il loro cammino attuale non occupa più capacità
+        for a in agents:
+            for t, v in enumerate(a.path.visits):
+                key = (v, t)
+                self.agents_per_resource[key].discard(a)
+                if not self.agents_per_resource[key]:
+                    self.agents_per_resource.pop(key)
+            self.locked_units.discard(a)
+            self.released_units.add(a)
+
     def _finalize_release(self):
         fixed = set(self.agents) - self.released_units
         used_caps = defaultdict(int)

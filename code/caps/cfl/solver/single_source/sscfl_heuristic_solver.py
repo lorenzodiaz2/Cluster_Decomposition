@@ -16,9 +16,11 @@ class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
         facilities: list[Facility],
         critical_resources: SSCFL_Critical_Resources | None = None,
         time_limit: int | None = 1800,
-        verbose: bool | None = False
+        verbose: bool | None = False,
+        scope: set | None = None,
+        initial_release: bool = True
     ):
-        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose)
+        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release)
 
 
 

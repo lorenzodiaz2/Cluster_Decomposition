@@ -78,6 +78,59 @@ class CFL_Critical_Resources(General_Critical_Resources, ABC):
         else:
             self.critical_resources.discard(fid)
 
+    # ----- repair per componenti (caps/general/component_repair.py) -----
+
+    def _unit_key(self, candidate: Client) -> int:
+        return candidate.id   # released_units contiene gli id dei clienti
+
+    def _entity_of_unit(self, cid: int) -> Client:
+        return self.client_by_id[cid]
+
+    def _entity_key(self, client: Client) -> int:
+        return client.id
+
+    def _entity_option_resources(self, client: Client) -> set:
+        return {f.id for f in client.k_facilities}
+
+    def _violated_entities(self) -> set:
+        return {self.client_by_id[cid] for fid in self.violated_resources
+                for cid, q in self.fac_by_id[fid].shipment_by_client.items() if q > 0}
+
+    def _units_state(self, cids):
+        # spedizioni e quantità rilasciate prima che la repair della componente assegni i clienti: servono per riaprirla
+        return {cid: (dict(self.client_by_id[cid].shipment_by_facility), self.removed_units_by_client.get(cid, 0))
+                for cid in cids}
+
+    def _close_units(self, cids, state_before) -> None:
+        # le spedizioni assegnate dalla repair (additive) restano: i clienti tornano parte fissa
+        for cid in cids:
+            self.released_units.discard(cid)
+            self.removed_units_by_client.pop(cid, None)
+            self.critical_clients.discard(self.client_by_id[cid])
+            self.locked_units.add(cid)
+
+    def _reopen_units(self, cids, state_before) -> None:
+        # si tolgono le spedizioni aggiunte dalla repair della componente e si rilascia di nuovo la stessa quantità
+        for cid in cids:
+            client = self.client_by_id[cid]
+            before, removed = state_before[cid]
+            for fid, q in list(client.shipment_by_facility.items()):
+                added = q - before.get(fid, 0)
+                if added <= 1e-9:
+                    continue
+                f = self.fac_by_id[fid]
+                new = q - added
+                if new <= 1e-9:
+                    client.shipment_by_facility.pop(fid, None)
+                    f.shipment_by_client.pop(cid, None)
+                else:
+                    client.shipment_by_facility[fid] = new
+                    f.shipment_by_client[cid] = new
+            self.removed_units_by_client[cid] = removed
+            self.released_units.add(cid)
+            self.critical_clients.add(client)
+            self.locked_units.discard(cid)
+
     @abstractmethod
     def _recompute(self, candidate):
         raise NotImplementedError

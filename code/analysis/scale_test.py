@@ -172,6 +172,9 @@ def main():
     parser.add_argument("--by", nargs="+", default=["n_quadrants", "offset"], help="campi che definiscono una configurazione")
     parser.add_argument("--partitioner", default="nj", help="partizione da analizzare ('all' per tutte)")
     parser.add_argument("--sim-weighting", default=None, help="tiene solo i run con questa similarità (default: tutti)")
+    parser.add_argument("--repair-mode", default="global",
+                        help="repair da analizzare: global (attuale, default), components o all; le righe senza il campo "
+                             "sono del repair attuale")
     parser.add_argument("--csv", default=None, help="scrive la tabella anche in questo file CSV")
     args = parser.parse_args()
 
@@ -185,6 +188,8 @@ def main():
         if args.partitioner != "all" and r.get("partitioner") != args.partitioner:
             continue
         if args.sim_weighting and r.get("sim_weighting") != args.sim_weighting:
+            continue
+        if args.repair_mode != "all" and r.get("repair_mode", "global") != args.repair_mode:
             continue
         res = analyse_run(r, incumbents, infeasible_times)
         if res is None:

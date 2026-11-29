@@ -13,6 +13,9 @@ class General_Critical_Resources(ABC):
         self.elements = elements
         self.current_tol = 0
         self.released_units = set()   # serve già qui: le risorse rilevanti dipendono anche dagli elementi rilasciati
+        # unità che non si possono rilasciare: solo nel repair per componenti (caps/general/component_repair.py), sono
+        # quelle delle componenti già chiuse; nel repair attuale resta vuoto e non cambia nulla
+        self.locked_units = set()
         self.residuals = self._compute_residuals()
         self.violated_resources = {r for r, res in self.residuals.items() if res < 0}
         self.critical_resources: set = {r for r, res in self.residuals.items() if res < self.current_tol}
@@ -38,14 +41,16 @@ class General_Critical_Resources(ABC):
 
 
 
-    def release_units(self):
+    def release_units(self, finalize: bool = True):
+        # finalize = False solo nel repair per componenti, che chiama _finalize_release una volta per giro invece che dopo
+        # il rilascio di ogni componente (stesso risultato, meno ricalcoli su tutta l'istanza)
         start = time.perf_counter()
         while self.critical_resources:
             worst_resource = self._pop_worst()
             if worst_resource is None:
                 break
 
-            candidates = self._get_candidates(worst_resource)
+            candidates = self._free_candidates(worst_resource)
 
             if not candidates:
                 self.critical_resources.discard(worst_resource)
@@ -59,7 +64,8 @@ class General_Critical_Resources(ABC):
 
             self._recompute(max(self.scores, key=self.scores.get))
 
-        self._finalize_release()
+        if finalize:
+            self._finalize_release()
         self.release_times.append(time.perf_counter() - start)
         self.released_units_per_tol.append(len(self.released_units))
 
@@ -103,7 +109,15 @@ class General_Critical_Resources(ABC):
         self.relevant_resources = new_rel
 
         pool = self.relevant_resources if self.relevant_resources is not None else set(self.residuals)
-        releasable = [res for r, res in self.residuals.items() if r in pool and self._get_candidates(r)]
+        return self._raise_tol(pool, start)
+
+    def _raise_tol(self, pool, start) -> bool:
+        """
+        Seconda parte di increment_tol: con le risorse rilevanti già fissate (pool), alza la tolleranza al primo valore
+        utile e ricostruisce risorse critiche e heap. Separata perché il repair per componenti la usa con la tolleranza e
+        le risorse rilevanti di una sola componente.
+        """
+        releasable = [res for r, res in self.residuals.items() if r in pool and self._free_candidates(r)]
 
         # se l'allargamento ha reso critiche nuove risorse si resta alla tolleranza attuale, altrimenti si salta alla successiva utile
         if not any(res < self.current_tol for res in releasable):
@@ -121,6 +135,47 @@ class General_Critical_Resources(ABC):
         self.creation_times.append(time.perf_counter() - start)
         self.critical_resources_per_tol.append(len(self.critical_resources))
         return True
+
+    def _free_candidates(self, resource):
+        """Candidati al rilascio su una risorsa, senza le unità bloccate (vuote nel repair attuale: stessi candidati di prima)."""
+        candidates = self._get_candidates(resource)
+        if self.locked_units:
+            candidates = [c for c in candidates if self._unit_key(c) not in self.locked_units]
+        return candidates
+
+    # ----- usate solo dal repair per componenti (caps/general/component_repair.py) -----
+
+    def _unit_key(self, candidate):
+        """Come un candidato compare in released_units (l'oggetto stesso; il CFL usa l'id del cliente)."""
+        return candidate
+
+    def _entity_of_unit(self, unit):
+        """Entità a cui appartiene un'unità rilasciata (CPA: coppia OD dell'agente; CFL: il cliente)."""
+        raise NotImplementedError
+
+    def _entity_key(self, entity) -> int:
+        """Id dell'entità, per un ordine deterministico."""
+        raise NotImplementedError
+
+    def _entity_option_resources(self, entity) -> set:
+        """Risorse di tutte le opzioni candidate dell'entità."""
+        raise NotImplementedError
+
+    def _violated_entities(self) -> set:
+        """Entità con unità su risorse in violazione."""
+        raise NotImplementedError
+
+    def _units_state(self, units):
+        """Stato delle unità prima che una componente si chiuda, se serve per riaprirla (CFL: spedizioni)."""
+        return None
+
+    def _close_units(self, units, state_before) -> None:
+        """Le unità di una componente risolta tornano carico fisso e non si possono più rilasciare."""
+        raise NotImplementedError
+
+    def _reopen_units(self, units, state_before) -> None:
+        """Le unità di una componente chiusa tornano rilasciate (via d'uscita del repair per componenti)."""
+        raise NotImplementedError
 
     @abstractmethod
     def _update_residuals(self):

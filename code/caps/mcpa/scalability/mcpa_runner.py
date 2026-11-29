@@ -15,6 +15,7 @@ import pandas as pd
 from caps.mcpa.elements.mcpa_environment import MCPA_Environment
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 from caps.mcpa.solver.mcpa_heuristic_solver import MCPA_Heuristic_Solver
+from caps.general.component_repair import Component_Repair
 from utils import implementation
 
 
@@ -30,7 +31,10 @@ INDICATORS = [
 ]
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
-METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights")
+METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode")
+# campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
+# dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global"}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times",
@@ -58,6 +62,7 @@ class MCPA_Instance_Settings:
     resource_weights: str = "linear"
     family: str = "quadrants"
     family_params: dict = field(default_factory=dict)   # parametri specifici della famiglia (L_min, L_max, n_hotspots, sigma, noise, obstacles, ...)
+    repair_mode: str = "global"    # "global" (repair attuale) o "components" (caps/general/component_repair.py)
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -71,7 +76,8 @@ class MCPA_Instance_Settings:
     @property
     def run_id(self) -> str:
         # istanza + metodo: un id per ogni esecuzione dell'euristica (serve anche per riprendere una campagna interrotta)
-        key = json.dumps(asdict(self), sort_keys=True)
+        key = json.dumps({k: v for k, v in asdict(self).items()
+                          if not (k in DEFAULT_ONLY_FIELDS and v == DEFAULT_ONLY_FIELDS[k])}, sort_keys=True)
         return f"{self.instance_id}_{hashlib.sha1(key.encode()).hexdigest()[:8]}"
 
     def make_environment(self) -> MCPA_Environment:
@@ -206,7 +212,7 @@ def load_instance(instance_path: str, settings: MCPA_Instance_Settings | None = 
 def load_run(out_dir: str, run_id: str) -> MCPA_Environment:
     """Istanza con i path visti dalla repair di un run: estensioni del globale + estensioni fatte dai cluster di quel run."""
     row = next(r for r in _read_jsonl(os.path.join(out_dir, "results.jsonl")) if r["id"] == run_id)
-    settings = MCPA_Instance_Settings(**{key: row[key] for key in MCPA_Instance_Settings.__dataclass_fields__})
+    settings = MCPA_Instance_Settings(**{key: row[key] for key in MCPA_Instance_Settings.__dataclass_fields__ if key in row})   # righe vecchie: senza repair_mode
     env, _ = load_instance(os.path.join(out_dir, "instances", f"{row['instance_id']}.json.gz"), settings, stage="global")
     _apply_horizons(env, row["T_extended_by_clusters"] or {})
     return env
@@ -311,7 +317,14 @@ class MCPA_Runner:
             if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
                 critical_resources = MCPA_Critical_Resources(env.G, env.elements)
                 if not critical_resources.is_initially_feasible:
-                    repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources)
+                    if settings.repair_mode == "components":   # workflow/specs/repair-components.md
+                        cr = critical_resources
+                        repair_solver = Component_Repair(cr, lambda entities: MCPA_Heuristic_Solver(
+                            env.G, env.elements, cr, scope=entities, initial_release=False))
+                    elif settings.repair_mode == "global":
+                        repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources)
+                    else:
+                        raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
 
             row["T_extended_by_clusters"] = _changed_horizons(env, T_before_clusters)
@@ -482,6 +495,12 @@ class MCPA_Runner:
             "heuristic_missing_paths": None,
             "heuristic_violated_resources": None,
             "heuristic_feasible": False,
+            # repair per componenti (workflow/specs/repair-components.md, D6); None con il repair attuale
+            "repair_n_components": None,
+            "repair_n_merges": None,
+            "repair_n_reopens": None,
+            "repair_component_times": None,
+            "repair_wall_time": None,
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
 
@@ -498,11 +517,30 @@ class MCPA_Runner:
                 cols["repair_status"] = repair_solver.status
                 cols["repair_n_resolutions"] = len(repair_solver.resolution_times)
                 cols["repair_time"] = sum(repair_solver.model_times) + sum(repair_solver.resolution_times)
-                cols["final_tolerance"] = critical_resources.current_tol
-                cols["released_agents"] = len(critical_resources.released_units)
                 time_heuristic += cols["repair_time"]
 
-                repair_ub, repair_lb = _attr(repair_solver.m, "ObjVal"), _attr(repair_solver.m, "ObjBound")
+                if isinstance(repair_solver, Component_Repair):
+                    # le unità delle componenti chiuse escono da released_units: si contano tutte quelle rilasciate almeno
+                    # una volta; tolleranza = la più alta raggiunta da una componente
+                    cols["final_tolerance"] = repair_solver.max_tol
+                    cols["released_agents"] = len(repair_solver.released_ever)
+                    cols["repair_n_components"] = repair_solver.n_initial_components
+                    cols["repair_n_merges"] = repair_solver.n_merges
+                    cols["repair_n_reopens"] = repair_solver.n_reopens
+                    cols["repair_component_times"] = list(repair_solver.component_times)
+                    # tempo dell'euristica: al posto di modelli e rilasci (contati sopra) il tempo totale del repair per
+                    # componenti, che comprende anche ricalcolo delle componenti, chiusure e riaperture
+                    cols["repair_wall_time"] = repair_solver.wall_time
+                    in_repair = sum(critical_resources.creation_times[1:]) + sum(critical_resources.release_times)
+                    time_heuristic += repair_solver.wall_time - in_repair - cols["repair_time"]
+                    # ogni componente chiusa è risolta all'ottimo: il costo è quello della soluzione assegnata
+                    repair_ub = repair_lb = None
+                    if repair_solver.status == "OPTIMAL":
+                        cols["heuristic_UB"] = cols["heuristic_LB"] = sum(a.delay for a in env.agents)
+                else:
+                    cols["final_tolerance"] = critical_resources.current_tol
+                    cols["released_agents"] = len(critical_resources.released_units)
+                    repair_ub, repair_lb = _attr(repair_solver.m, "ObjVal"), _attr(repair_solver.m, "ObjBound")
                 if repair_ub is not None:
                     removed = set(critical_resources.released_units)
                     fixed_delay = sum(a.delay for a in env.agents if a not in removed)

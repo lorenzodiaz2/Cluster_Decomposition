@@ -37,9 +37,14 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         facilities: list[Facility],
         critical_resources: CFL_Critical_Resources,
         time_limit: int,
-        verbose: bool
+        verbose: bool,
+        scope: set | None = None,
+        initial_release: bool = True
     ):
         super().__init__(time_limit, verbose)
+        # repair per componenti (caps/general/component_repair.py): scope = id dei clienti della componente, il modello
+        # contiene solo quelli; initial_release = False perché il rilascio lo gestisce il repair per componenti
+        self.scope = scope
         self.G = G
         self.clients = clients
         self.facilities = facilities
@@ -49,7 +54,7 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
         self.critical_resources = critical_resources
         if critical_resources:
-            if not critical_resources.is_initially_feasible:
+            if initial_release and not critical_resources.is_initially_feasible:
                 self.critical_resources.release_units()
                 self._close_empty_facilities()
             self.fixed_cost_before = total_solution_cost(self.clients, self.facilities)
@@ -66,7 +71,8 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
     def _set_variables(self):
         E = defaultdict(list)
         if self.critical_resources:
-            self.repair_clients = [c for c in self.clients if self.critical_resources.removed_units_by_client.get(c.id, 0) > 0]
+            self.repair_clients = [c for c in self.clients if self.critical_resources.removed_units_by_client.get(c.id, 0) > 0
+                                   and (self.scope is None or c.id in self.scope)]
             self.repair_demand = {c.id: self.critical_resources.removed_units_by_client[c.id] for c in self.repair_clients}
             for c in self.repair_clients:
                 for f in c.k_facilities:

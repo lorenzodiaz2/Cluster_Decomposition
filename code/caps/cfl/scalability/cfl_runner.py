@@ -18,6 +18,7 @@ from caps.cfl.solver.single_source.sscfl_heuristic_solver import SSCFL_Heuristic
 from caps.cfl.solver.single_source.sscfl_critical_resources import SSCFL_Critical_Resources
 from caps.cfl.solver.multi_source.mscfl_heuristic_solver import MSCFL_Heuristic_solver
 from caps.cfl.solver.multi_source.mscfl_critical_resources import MSCFL_Critical_Resources
+from caps.general.component_repair import Component_Repair
 from utils import implementation
 
 
@@ -33,7 +34,10 @@ INDICATORS = [
 ]
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
-METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights")
+METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode")
+# campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
+# dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global"}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times", "global_time_limit", "global_UB", "global_LB", "global_mip_gap", "global_n_incumbents", "global_error",
@@ -70,6 +74,7 @@ class CFL_Instance_Settings:
     resource_weights: str = "linear"
     family: str = "quadrants"
     family_params: dict = field(default_factory=dict)   # parametri della famiglia (n_hotspots, sigma, noise, obstacles, ...)
+    repair_mode: str = "global"    # "global" (repair attuale) o "components" (caps/general/component_repair.py)
 
     def __post_init__(self):
         if self.variant not in VARIANTS:
@@ -90,7 +95,8 @@ class CFL_Instance_Settings:
     @property
     def run_id(self) -> str:
         # istanza + metodo: un id per ogni esecuzione dell'euristica (serve anche per riprendere una campagna interrotta)
-        key = json.dumps(asdict(self), sort_keys=True)
+        key = json.dumps({k: v for k, v in asdict(self).items()
+                          if not (k in DEFAULT_ONLY_FIELDS and v == DEFAULT_ONLY_FIELDS[k])}, sort_keys=True)
         return f"{self.instance_id}_{hashlib.sha1(key.encode()).hexdigest()[:8]}"
 
     def make_environment(self) -> CFL_Environment:
@@ -231,7 +237,7 @@ def load_instance(instance_path: str, settings: CFL_Instance_Settings | None = N
 def load_run(out_dir: str, run_id: str) -> CFL_Environment:
     """Istanza con le facility candidate viste dalla repair di un run: estensioni del globale + estensioni fatte dai cluster di quel run."""
     row = next(r for r in _read_jsonl(os.path.join(out_dir, "results.jsonl")) if r["id"] == run_id)
-    settings = CFL_Instance_Settings(**{key: row[key] for key in CFL_Instance_Settings.__dataclass_fields__})
+    settings = CFL_Instance_Settings(**{key: row[key] for key in CFL_Instance_Settings.__dataclass_fields__ if key in row})   # righe vecchie: senza repair_mode
     env, _ = load_instance(os.path.join(out_dir, "instances", f"{row['instance_id']}.json.gz"), settings, stage="global")
     _apply_k(env, row["k_extended_by_clusters"] or {})
     return env
@@ -343,7 +349,18 @@ class CFL_Runner:
             if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
                 critical_resources = Critical(env.elements, env.facilities)
                 if not critical_resources.is_initially_feasible:
-                    repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources)
+                    if settings.repair_mode == "components":   # workflow/specs/repair-components.md
+                        cr = critical_resources
+                        # solver d'appoggio (nessun rilascio) per chiudere le facility rimaste vuote dopo ogni rilascio,
+                        # come fa il repair attuale
+                        helper = Solver(env.G, env.elements, env.facilities, cr, initial_release=False)
+                        repair_solver = Component_Repair(cr, lambda entities: Solver(
+                            env.G, env.elements, env.facilities, cr, scope={c.id for c in entities}, initial_release=False),
+                            after_release=helper._close_empty_facilities)
+                    elif settings.repair_mode == "global":
+                        repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources)
+                    else:
+                        raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
 
             row["k_extended_by_clusters"] = _changed_k(env, k_before_clusters)
@@ -510,6 +527,12 @@ class CFL_Runner:
             "heuristic_LB": None,
             "heuristic_n_open_facilities": None,
             "heuristic_feasible": False,
+            # repair per componenti (workflow/specs/repair-components.md, D6); None con il repair attuale
+            "repair_n_components": None,
+            "repair_n_merges": None,
+            "repair_n_reopens": None,
+            "repair_component_times": None,
+            "repair_wall_time": None,
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
 
@@ -523,13 +546,28 @@ class CFL_Runner:
                 cols["repair_status"] = repair_solver.status
                 cols["repair_n_resolutions"] = len(repair_solver.resolution_times)
                 cols["repair_time"] = sum(repair_solver.model_times) + sum(repair_solver.resolution_times)
-                cols["final_tolerance"] = critical_resources.current_tol
-                cols["released_clients"] = len(critical_resources.released_units)
-                cols["released_quantity"] = sum(critical_resources.removed_units_by_client.values())
                 time_heuristic += cols["repair_time"]
-                repair_lb = _attr(repair_solver.m, "ObjBound")
-                if repair_lb is not None:
-                    cols["heuristic_LB"] = repair_solver.fixed_cost_before + repair_lb
+                if isinstance(repair_solver, Component_Repair):
+                    # i clienti delle componenti chiuse escono da released_units: si contano tutti quelli rilasciati almeno
+                    # una volta; la quantità rilasciata non è ricostruibile e resta None
+                    cols["final_tolerance"] = repair_solver.max_tol
+                    cols["released_clients"] = len(repair_solver.released_ever)
+                    cols["repair_n_components"] = repair_solver.n_initial_components
+                    cols["repair_n_merges"] = repair_solver.n_merges
+                    cols["repair_n_reopens"] = repair_solver.n_reopens
+                    cols["repair_component_times"] = list(repair_solver.component_times)
+                    # tempo dell'euristica: al posto di modelli e rilasci (contati sopra) il tempo totale del repair per
+                    # componenti, che comprende anche ricalcolo delle componenti, chiusure e riaperture
+                    cols["repair_wall_time"] = repair_solver.wall_time
+                    in_repair = sum(critical_resources.creation_times[1:]) + sum(critical_resources.release_times)
+                    time_heuristic += repair_solver.wall_time - in_repair - cols["repair_time"]
+                else:
+                    cols["final_tolerance"] = critical_resources.current_tol
+                    cols["released_clients"] = len(critical_resources.released_units)
+                    cols["released_quantity"] = sum(critical_resources.removed_units_by_client.values())
+                    repair_lb = _attr(repair_solver.m, "ObjBound")
+                    if repair_lb is not None:
+                        cols["heuristic_LB"] = repair_solver.fixed_cost_before + repair_lb
 
             # costo e controllo calcolati sulla soluzione effettivamente assegnata (aperture + spedizioni)
             check = _check_feasibility(env, variant)
@@ -538,8 +576,8 @@ class CFL_Runner:
             cols["heuristic_feasible"] = check["heuristic_solution_ok"] and repair_ok
             if cols["heuristic_feasible"]:
                 cols["heuristic_UB"] = total_solution_cost(env.elements, env.facilities)
-                if repair_solver is None:
-                    cols["heuristic_LB"] = cols["heuristic_UB"]
+                if repair_solver is None or isinstance(repair_solver, Component_Repair):
+                    cols["heuristic_LB"] = cols["heuristic_UB"]   # componenti chiuse tutte risolte all'ottimo
             cols["heuristic_n_open_facilities"] = sum(1 for f in env.facilities if f.is_open)
 
         cols["heuristic_time"] = time_heuristic
