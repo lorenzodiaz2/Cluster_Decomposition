@@ -4,6 +4,10 @@ from caps.cfl.elements.facility import Facility
 from utils import parallel
 
 
+# facility tenute in memoria per ogni cliente (le più vicine), con la loro distanza: vedi find_nearest_facilities
+MAX_STORED_FACILITIES = 100
+
+
 class Client:
     def __init__(self, client_id, position, demand):
         self.id = client_id
@@ -28,14 +32,14 @@ class Client:
         else:
             dist_to_nodes = dict(nx.single_source_dijkstra_path_length(G, self.position, weight=weight))
 
-        self.distances_to_facilities = {
+        distances = {
             fac.id: dist_to_nodes.get(fac.position, math.inf)
             for fac in facilities
         }
 
         ordered = sorted(
             facilities,
-            key=lambda fac: (self.distances_to_facilities.get(fac.id, math.inf), -fac.capacity),
+            key=lambda fac: (distances[fac.id], -fac.capacity),
         )
 
         chosen: list[Facility] = []
@@ -47,7 +51,11 @@ class Client:
                 break
 
         self.k_facilities = chosen
-        self.all_facilities = ordered
+        # si tengono solo le prime MAX_STORED_FACILITIES facility in ordine di distanza (almeno le candidate), con le loro
+        # distanze: bastano per le candidate e per le estensioni di k; tenerle tutte costava clienti x facility in memoria
+        # (circa 9 GB a q = 49 nella prova di scala MS-CFL, processo ucciso per memoria il 30/11/2026)
+        self.all_facilities = ordered[:max(MAX_STORED_FACILITIES, len(chosen))]
+        self.distances_to_facilities = {f.id: distances[f.id] for f in self.all_facilities}
 
     def add_facility(self) -> None:
         self.k_facilities.append(self.all_facilities[len(self.k_facilities)])
