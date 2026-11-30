@@ -118,7 +118,7 @@ class Client:
         if not shared_ids:
             return 0.0
 
-        rw = parallel._RESOURCE_WEIGHTS or {}
+        rw = parallel._RESOURCE_WEIGHTS if parallel._RESOURCE_WEIGHTS is not None else {}
 
         min_demand = min(float(c1.demand), float(c2.demand))
 
@@ -127,6 +127,15 @@ class Client:
             w_r = rw.get(f_id, 1.0)  # w(r): peso lineare/esponenziale o 1 se uniform
             # La formula dell'overlap: w(r) * a_e(r) * a_e'(r)
             sim += c1.option_weights[f_id] * c2.option_weights[f_id] * w_r
+
+        # termine cooperativo (costi di attivazione, workflow/specs/similarity-activation.md): presente solo con λ > 0
+        # (Resource_Weights in cfl_environment.py); non è moltiplicato per la domanda, perché l'apertura non dipende da essa
+        coop = getattr(rw, "coop", None)
+        if coop:
+            sim_coop = 0.0
+            for f_id in shared_ids:
+                sim_coop += c1.option_weights[f_id] * c2.option_weights[f_id] * coop.get(f_id, 0.0)
+            return min_demand * sim + sim_coop
 
         return min_demand * sim
 

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import math
+import random
 from dataclasses import replace
 
 from caps.cfl.scalability.cfl_runner import CFL_Runner, CFL_Instance_Settings
@@ -171,16 +172,21 @@ def block_label_A(st: CFL_Instance_Settings) -> str:
     return "A1"
 
 
-# ----- prova di scala MS-CFL (workflow/specs/scale-test.md, Task 8) -----
+# ----- prova di scala (workflow/specs/scale-test.md: Task 8 MS-CFL, Task 9 offset casuali MS-CFL, Task 10 SS-CFL) -----
 # blocco base della campagna A (r = 3, rho = 1, M*, k) con molti più blocchi; offset come nella campagna A del CFL
 # (-6: blocchi debolmente accoppiati, 0: a contatto, 5: sovrapposti). Con offset negativo la griglia si allarga (D8), così
-# ogni blocco resta quadrant_side x quadrant_side. Similarità veloce e NodefileStart solo per questo lotto
-SCALE_VARIANTS = ("sd",)
-SCALE_Q = [25, 36, 49]
+# ogni blocco resta quadrant_side x quadrant_side. Similarità veloce e NodefileStart solo per questi lotti.
+# Taglie per variante: MS-CFL 25, 36, 49; SS-CFL 49, 81, 121 (7350-18150 clienti, fino al limite pratico dell'euristica
+# secondo la sonda; decisione del leader del 30/11/2026)
+SCALE_Q = {"sd": [25, 36, 49], "ss": [49, 81, 121]}
 SCALE_OFFSETS = [-6, 0, 5]
 SCALE_SEEDS = range(3)
-OUT_SCALE = {"sd": "results/cfl/sd/scale_test"}
+OUT_SCALE = {"sd": "results/cfl/sd/scale_test", "ss": "results/cfl/ss/scale_test"}
 SCALE_NODEFILE_GB = 10      # soglia di Gurobi (NodefileStart) per spostare su disco i nodi dell'albero
+
+# offset casuali per linea (Task 9 e 10b): come nel CPA (main.py, Task 6c), con gli offset del CFL
+RANDOM_OFFSET_SETS = [(-6, 0), (-6, 0, 5)]
+OUT_SCALE_RANDOM = {"sd": "results/cfl/sd/scale_random", "ss": "results/cfl/ss/scale_random"}
 
 
 def scale_grid_side(variant: str, q: int, offset: int) -> int:
@@ -194,11 +200,12 @@ def scale_grid_side(variant: str, q: int, offset: int) -> int:
 
 
 def campaign_scale(variant: str) -> list[CFL_Instance_Settings]:
-    # 3 q x 3 offset x 3 seed = 27 istanze; taglia all'esterno (decisione del leader del 30/11/2026): i run a q = 49, i più
-    # pesanti in memoria, sono gli ultimi 9, così se il processo venisse ucciso per memoria q = 25 e 36 sarebbero già completi.
-    # Stessa costruzione della sonda (scale_probe.make_settings): l'istanza q = 25, offset 0, replica 0 è la stessa
+    # 3 q x 3 offset x 3 seed = 27 istanze; taglia all'esterno (decisione del leader del 30/11/2026): i run della taglia più
+    # grande, i più pesanti in memoria, sono gli ultimi 9, così se il processo venisse ucciso per memoria le altre taglie
+    # sarebbero già complete. Stessa costruzione della sonda (scale_probe.make_settings): l'istanza MS-CFL q = 25, offset 0,
+    # replica 0 è la stessa
     settings = [replace(_quadrant_settings(variant, q, o, s), grid_side=scale_grid_side(variant, q, o))
-                for q in SCALE_Q for o in SCALE_OFFSETS for s in SCALE_SEEDS]
+                for q in SCALE_Q[variant] for o in SCALE_OFFSETS for s in SCALE_SEEDS]
     return _independent_seeds(settings)
 
 
@@ -206,18 +213,111 @@ def block_label_scale(st: CFL_Instance_Settings) -> str:
     return f"scale {st.variant} q={st.n_quadrants} offset={st.offset}"
 
 
-def run_scale(variant: str) -> None:
-    """Lotto della prova di scala: similarità veloce e NodefileStart solo qui; le altre campagne restano come sono."""
+def random_boundary_offsets(q: int, offset_set: tuple[int, ...], replica: int) -> tuple[list[int], list[int]]:
+    """
+    Offset delle m - 1 linee di confine orizzontali e delle m - 1 verticali, ciascuno estratto con la stessa probabilità
+    da offset_set. Stessa regola (e stesso generatore) di main.random_boundary_offsets del CPA: seed derivato da
+    (q, insieme, replica), indipendente dal seed dell'istanza (che a sua volta dipende da queste liste).
+    """
+    from utils.grid_utils import blocks_per_side
+    m = blocks_per_side(q)
+    if m ** 2 != q:
+        raise ValueError(f"q = {q} non è un quadrato perfetto")
+    key = json.dumps({"q": q, "offset_set": list(offset_set), "replica": replica}, sort_keys=True)
+    rng = random.Random(int(hashlib.sha1(key.encode()).hexdigest(), 16) % (2 ** 31))
+    rows = [rng.choice(offset_set) for _ in range(m - 1)]
+    cols = [rng.choice(offset_set) for _ in range(m - 1)]
+    return rows, cols
+
+
+def campaign_scale_random(variant: str) -> list[CFL_Instance_Settings]:
+    # 3 q x 2 insiemi di offset x 3 seed = 18 istanze, taglia all'esterno come in campaign_scale. Il campo offset vale 0
+    # ma non conta: i confini veri sono in family_params (row_offsets, col_offsets); offset_set è l'etichetta del lotto,
+    # per l'analisi (--by n_quadrants param_offset_set). Lato della griglia: m * n0 più il numero massimo di righe libere
+    # tra le due direzioni (D8; la direzione con meno righe libere ha un margine), come nel CPA
+    from utils.grid_utils import blocks_per_side
+    settings = []
+    for q in SCALE_Q[variant]:
+        for offset_set in RANDOM_OFFSET_SETS:
+            for s in SCALE_SEEDS:
+                rows, cols = random_boundary_offsets(q, offset_set, s)
+                gaps = max(sum(-x for x in rows if x < 0), sum(-x for x in cols if x < 0))
+                grid_side = blocks_per_side(q) * quadrant_side(variant) + gaps
+                label = "{" + ", ".join(str(o) for o in offset_set) + "}"
+                settings.append(replace(_quadrant_settings(variant, q, 0, s), grid_side=grid_side,
+                                        family_params={"row_offsets": rows, "col_offsets": cols, "offset_set": label}))
+    return _independent_seeds(settings)
+
+
+def block_label_random(st: CFL_Instance_Settings) -> str:
+    return f"scale {st.variant} offset casuali {st.family_params['offset_set']} q={st.n_quadrants}"
+
+
+# ----- pilota sui costi di attivazione nella similarità (workflow/specs/similarity-activation.md, Task 3) -----
+# solo euristica, riusando il modello completo già risolto: MS-CFL sulle 9 istanze di scala a q = 25 (cartella della
+# prova di scala, similarità veloce come lì), SS-CFL su 15 istanze della A1 (q = 9, offset -6, 0, 5, 5 seed; cartella della
+# campagna A, similarità come lì). Griglia di lambda fissata nel Task 2; lambda all'esterno, così ogni valore completo
+# è confrontabile anche se il lotto si interrompe
+PILOT_LAMBDAS = [2.5, 10.0, 40.0, 160.0]
+
+
+def campaign_pilot_fr(variant: str) -> list[CFL_Instance_Settings]:
+    if variant == "sd":
+        base = [st for st in campaign_scale("sd") if st.n_quadrants == 25]
+    else:
+        base = [st for st in campaign_A_base("ss") if st.n_quadrants == 9 and st.offset in (-6, 0, 5)]
+    return [replace(st, sim_activation_lambda=lam) for lam in PILOT_LAMBDAS for st in base]
+
+
+def block_label_pilot(st: CFL_Instance_Settings) -> str:
+    return f"pilota f_r {st.variant} lambda={st.sim_activation_lambda:g} q={st.n_quadrants} offset={st.offset}"
+
+
+def run_scale_batch(out_dir: str, settings_list: list[CFL_Instance_Settings], label_fn, run_global: bool = True,
+                    fast_similarity: bool = True, nodefile: bool = True) -> None:
+    """
+    Lotti della prova di scala e del pilota: similarità veloce e NodefileStart solo qui; le altre campagne restano come
+    sono. run_global = False: run "solo euristica" che riusano il modello completo già risolto nella stessa cartella; se
+    per un'istanza manca il run di riferimento ci si ferma prima di iniziare (altrimenti il runner scriverebbe una riga
+    di errore, che alla ripresa verrebbe saltata).
+    """
     import gurobipy as gp
     from utils import implementation
-    runner = CFL_Runner(OUT_SCALE[variant], threads=THREADS)
-    implementation.configure(fast_similarity=True)
-    gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
+    runner = CFL_Runner(out_dir, threads=THREADS)
+    if not run_global:
+        def usable(instance_id):
+            ref = runner.global_references.get(instance_id)
+            return (ref is not None and not ref.get("error") and not ref.get("global_error")
+                    and os.path.isfile(os.path.join(runner.instances_dir, f"{instance_id}.json.gz")))
+        missing = [st.instance_id for st in settings_list if not usable(st.instance_id)]
+        if missing:
+            raise SystemExit(f"{out_dir}: manca un run di riferimento utilizzabile (con il modello completo, senza errori e "
+                             f"con il file d'istanza) per {len(missing)} istanze (per esempio {missing[0]}): finire prima "
+                             f"la campagna di riferimento")
+    implementation.configure(fast_similarity=fast_similarity)
+    if nodefile:
+        gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
     try:
-        runner.run_all(campaign_scale(variant), label_fn=block_label_scale)
+        runner.run_all(settings_list, run_global=run_global, label_fn=label_fn)
     finally:
         gp.setParam("NodefileStart", gp.GRB.INFINITY)
         implementation.configure(fast_similarity=False)
+
+
+def run_scale(variant: str) -> None:
+    run_scale_batch(OUT_SCALE[variant], campaign_scale(variant), block_label_scale)
+
+
+def run_scale_random(variant: str) -> None:
+    run_scale_batch(OUT_SCALE_RANDOM[variant], campaign_scale_random(variant), block_label_random)
+
+
+def run_pilot_fr(variant: str) -> None:
+    if variant == "sd":
+        run_scale_batch(OUT_SCALE["sd"], campaign_pilot_fr("sd"), block_label_pilot, run_global=False)
+    else:
+        run_scale_batch(OUT_A["ss"], campaign_pilot_fr("ss"), block_label_pilot, run_global=False,
+                        fast_similarity=False, nodefile=False)
 
 
 def block_label_B(st: CFL_Instance_Settings) -> str:
@@ -235,12 +335,14 @@ if __name__ == '__main__':
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description="Campagne CFL")
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B per SS e SD; rilanciando riprende dai run non ancora completati
-    parser.add_argument("campaign", nargs="*", default=["A", "B"], help="campagne da lanciare: A, B, ablations_A, scale (solo --variant sd) (default: A B)")
+    campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr")
+    parser.add_argument("campaign", nargs="*", default=["A", "B"],
+                        help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr (default: A B)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
-    invalid = [c for c in args.campaign if c not in ("A", "B", "ablations_A", "scale")]
+    invalid = [c for c in args.campaign if c not in campaigns]
     if invalid:
-        parser.error(f"campagne non valide: {invalid} (scegliere tra A, B, ablations_A, scale)")
+        parser.error(f"campagne non valide: {invalid} (scegliere tra {', '.join(campaigns)})")
 
     # 1) stress test: con STRESS_DONE = False si eseguono gli stress test (prima SS, poi SD), riprendendo dai run non ancora
     #    completati. Se M_STAR e' gia' impostato per entrambe le varianti si prosegue subito con le campagne, altrimenti ci si
@@ -266,7 +368,8 @@ if __name__ == '__main__':
             elif campaign == "ablations_A":
                 run_ablations_A(variant, CFL_Runner(OUT_A[variant], threads=THREADS))
             elif campaign == "scale":
-                if variant not in SCALE_VARIANTS:
-                    print(f"scale: prova di scala definita solo per {SCALE_VARIANTS}, salto {variant}")
-                    continue
                 run_scale(variant)
+            elif campaign == "scale_random":
+                run_scale_random(variant)
+            elif campaign == "pilot_fr":
+                run_pilot_fr(variant)

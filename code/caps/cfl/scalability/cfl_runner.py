@@ -34,10 +34,12 @@ INDICATORS = [
 ]
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
-METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode")
+METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
+                 "sim_activation_lambda", "sim_activation_h")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
-# dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2)
-DEFAULT_ONLY_FIELDS = {"repair_mode": "global"}
+# dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; sim_activation_*:
+# workflow/specs/similarity-activation.md, Task 1)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear"}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times", "global_time_limit", "global_UB", "global_LB", "global_mip_gap", "global_n_incumbents", "global_error",
@@ -75,6 +77,8 @@ class CFL_Instance_Settings:
     family: str = "quadrants"
     family_params: dict = field(default_factory=dict)   # parametri della famiglia (n_hotspots, sigma, noise, obstacles, ...)
     repair_mode: str = "global"    # "global" (repair attuale) o "components" (caps/general/component_repair.py)
+    sim_activation_lambda: float = 0.0   # peso λ del termine cooperativo (costi di attivazione) nella similarità; 0 = similarità attuale
+    sim_activation_h: str = "linear"     # forma di h(r) nel termine cooperativo (solo "linear")
 
     def __post_init__(self):
         if self.variant not in VARIANTS:
@@ -82,6 +86,8 @@ class CFL_Instance_Settings:
         # le tuple diventano liste quando passano da JSON: le normalizzo per avere id stabili
         self.demand_range = tuple(self.demand_range)
         self.capacity_range = tuple(self.capacity_range)
+        # λ sempre float: 10 e 10.0 devono dare lo stesso id del run
+        self.sim_activation_lambda = float(self.sim_activation_lambda)
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -123,6 +129,8 @@ class CFL_Instance_Settings:
             opening_cost_scale=self.opening_cost_scale,
             demand_range=self.demand_range,
             capacity_range=self.capacity_range,
+            sim_activation_lambda=self.sim_activation_lambda,
+            sim_activation_h=self.sim_activation_h,
         )
 
 

@@ -13,6 +13,17 @@ from utils.instance_generators import make_hotspots, sample_point_hotspot
 from utils.read_instance import read_or_instance, read_tbed1_instance
 
 
+class Resource_Weights(dict):
+    """
+    Pesi di competizione per risorsa (come il dizionario usato finora) più i pesi cooperativi in `coop`
+    (costi di attivazione nella similarità, workflow/specs/similarity-activation.md). Si usa solo con λ > 0: con λ = 0
+    la similarità riceve il dizionario semplice e il calcolo resta quello di prima.
+    """
+    def __init__(self, weights: dict, coop: dict):
+        super().__init__(weights)
+        self.coop = coop
+
+
 class CFL_Environment(General_Environment):
     def __init__(
         self,
@@ -38,7 +49,9 @@ class CFL_Environment(General_Environment):
         capacity_ratio: float = 3.0,
         opening_cost_scale: float = 1.0,
         demand_range: tuple[int, int] = (5, 35),
-        capacity_range: tuple[float, float] = (10, 160)
+        capacity_range: tuple[float, float] = (10, 160),
+        sim_activation_lambda: float = 0.0,
+        sim_activation_h: str = "linear"
     ):
         super().__init__(grid_side, max_cluster_size, n_quadrants, n_clients_per_quadrant, resources_capacities, offset, k,
                          reproducibility_flag, remove_rnd_nodes_flag, remove_percentage, seed, sim_method, resource_weights, instance_file,
@@ -61,6 +74,14 @@ class CFL_Environment(General_Environment):
         self.demand_range = demand_range
         self.capacity_range = capacity_range
         self._opening_cost_draws: dict[int, tuple[float, float]] = {}
+
+        # termine cooperativo nella similarità (workflow/specs/similarity-activation.md): peso λ · (f_r / f̄) · h(r)
+        if sim_activation_lambda < 0:
+            raise ValueError("sim_activation_lambda deve essere >= 0")
+        if sim_activation_h != "linear":
+            raise ValueError(f"sim_activation_h '{sim_activation_h}' non supportato (solo 'linear')")
+        self.sim_activation_lambda = sim_activation_lambda
+        self.sim_activation_h = sim_activation_h
 
         self._set_environment()
 
@@ -246,6 +267,28 @@ class CFL_Environment(General_Environment):
             weights[facility.id] = w
         return weights
 
+    def _compute_coop_weights(self) -> dict[int, float]:
+        # peso cooperativo di ogni facility: λ · (f_r / f̄) · h(r), con f̄ costo medio di apertura dell'istanza (f_r rispetto
+        # alla media, così lo stesso λ ha lo stesso effetto con scale di costo diverse) e h(r) = max(0, 1 − D(r)/cap(r)),
+        # con D(r) il carico atteso del peso di competizione: la condivisione conta dove la facility non è satura.
+        # Casi limite: f̄ = 0 -> nessun peso (termine nullo); cap(r) = 0 -> h(r) = 0
+        f_bar = sum(f.activation_cost for f in self.facilities) / len(self.facilities) if self.facilities else 0.0
+        if f_bar <= 0:
+            return {}
+        D = defaultdict(float)
+        for client in self.elements:
+            b_e = float(client.demand)
+            for f_id, pi_er in client.option_weights.items():
+                D[f_id] += b_e * pi_er
+        coop = {}
+        for facility in self.facilities:
+            cap = float(facility.capacity)
+            h = max(0.0, 1.0 - D.get(facility.id, 0.0) / cap) if cap > 0 else 0.0
+            w = self.sim_activation_lambda * (facility.activation_cost / f_bar) * h
+            if w > 0:
+                coop[facility.id] = w
+        return coop
+
 
     def solve_clusters(self, solver_factory: Callable):
         for f in self.facilities:
@@ -256,6 +299,10 @@ class CFL_Environment(General_Environment):
             c.shipment_by_facility = {}
 
         resource_weights = self._compute_resource_weights() if self.resource_weights != "uniform" else {}
+        if self.sim_activation_lambda > 0:
+            coop = self._compute_coop_weights()
+            if coop:
+                resource_weights = Resource_Weights(resource_weights, coop)
 
         self._solve_clusters(
             Client.compute_similarity,

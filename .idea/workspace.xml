@@ -4,9 +4,13 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="78a00ca3-0ef7-4ca6-964d-30ff4dbae609" name="Changes" comment="minor modifications in capacity env">
+    <list default="true" id="78a00ca3-0ef7-4ca6-964d-30ff4dbae609" name="Changes" comment="minor modifications in client.py">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/analysis/scale_test.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/analysis/scale_test.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/caps/cfl/elements/cfl_environment.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/cfl/elements/cfl_environment.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/code/caps/cfl/elements/client.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/cfl/elements/client.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/caps/cfl/scalability/cfl_runner.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/cfl/scalability/cfl_runner.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/main_cfl.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/main_cfl.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -495,7 +499,15 @@
       <option name="project" value="LOCAL" />
       <updated>1795912814039</updated>
     </task>
-    <option name="localTasksCounter" value="27" />
+    <task id="LOCAL-00027" summary="minor modifications in client.py">
+      <option name="closed" value="true" />
+      <created>1796052037267</created>
+      <option name="number" value="00027" />
+      <option name="presentableId" value="LOCAL-00027" />
+      <option name="project" value="LOCAL" />
+      <updated>1796052037267</updated>
+    </task>
+    <option name="localTasksCounter" value="28" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -536,7 +548,8 @@
     <MESSAGE value="similarity and nj code refactor" />
     <MESSAGE value="cpa scale refactor" />
     <MESSAGE value="minor modifications in capacity env" />
-    <option name="LAST_COMMIT_MESSAGE" value="minor modifications in capacity env" />
+    <MESSAGE value="minor modifications in client.py" />
+    <option name="LAST_COMMIT_MESSAGE" value="minor modifications in client.py" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/Thesis$main_cfl.coverage" NAME="main_cfl Coverage Results" MODIFIED="1795220253691" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="" />
