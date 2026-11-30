@@ -171,6 +171,55 @@ def block_label_A(st: CFL_Instance_Settings) -> str:
     return "A1"
 
 
+# ----- prova di scala MS-CFL (workflow/specs/scale-test.md, Task 8) -----
+# blocco base della campagna A (r = 3, rho = 1, M*, k) con molti più blocchi; offset come nella campagna A del CFL
+# (-6: blocchi debolmente accoppiati, 0: a contatto, 5: sovrapposti). Con offset negativo la griglia si allarga (D8), così
+# ogni blocco resta quadrant_side x quadrant_side. Similarità veloce e NodefileStart solo per questo lotto
+SCALE_VARIANTS = ("sd",)
+SCALE_Q = [25, 36, 49]
+SCALE_OFFSETS = [-6, 0, 5]
+SCALE_SEEDS = range(3)
+OUT_SCALE = {"sd": "results/cfl/sd/scale_test"}
+SCALE_NODEFILE_GB = 10      # soglia di Gurobi (NodefileStart) per spostare su disco i nodi dell'albero
+
+
+def scale_grid_side(variant: str, q: int, offset: int) -> int:
+    """D8: lato m * n0, più |offset| righe tra blocchi adiacenti se l'offset è negativo (blocchi sempre n0 x n0)."""
+    from utils.grid_utils import blocks_per_side
+    m = blocks_per_side(q)
+    if m ** 2 != q:
+        raise ValueError(f"q = {q} non è un quadrato perfetto: la griglia avrebbe blocchi vuoti")
+    n0 = quadrant_side(variant)
+    return m * n0 + (m - 1) * abs(offset) if offset < 0 else m * n0
+
+
+def campaign_scale(variant: str) -> list[CFL_Instance_Settings]:
+    # 3 q x 3 offset x 3 seed = 27 istanze; taglia all'esterno (decisione del leader del 30/11/2026): i run a q = 49, i più
+    # pesanti in memoria, sono gli ultimi 9, così se il processo venisse ucciso per memoria q = 25 e 36 sarebbero già completi.
+    # Stessa costruzione della sonda (scale_probe.make_settings): l'istanza q = 25, offset 0, replica 0 è la stessa
+    settings = [replace(_quadrant_settings(variant, q, o, s), grid_side=scale_grid_side(variant, q, o))
+                for q in SCALE_Q for o in SCALE_OFFSETS for s in SCALE_SEEDS]
+    return _independent_seeds(settings)
+
+
+def block_label_scale(st: CFL_Instance_Settings) -> str:
+    return f"scale {st.variant} q={st.n_quadrants} offset={st.offset}"
+
+
+def run_scale(variant: str) -> None:
+    """Lotto della prova di scala: similarità veloce e NodefileStart solo qui; le altre campagne restano come sono."""
+    import gurobipy as gp
+    from utils import implementation
+    runner = CFL_Runner(OUT_SCALE[variant], threads=THREADS)
+    implementation.configure(fast_similarity=True)
+    gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
+    try:
+        runner.run_all(campaign_scale(variant), label_fn=block_label_scale)
+    finally:
+        gp.setParam("NodefileStart", gp.GRB.INFINITY)
+        implementation.configure(fast_similarity=False)
+
+
 def block_label_B(st: CFL_Instance_Settings) -> str:
     # nome della sottofamiglia della campagna B, solo per la stampa a video
     size = "mass q=4" if st.grid_side == 2 * quadrant_side(st.variant) else "mass q=6"
@@ -186,12 +235,12 @@ if __name__ == '__main__':
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description="Campagne CFL")
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B per SS e SD; rilanciando riprende dai run non ancora completati
-    parser.add_argument("campaign", nargs="*", default=["A", "B"], help="campagne da lanciare: A, B, ablations_A (default: A B)")
+    parser.add_argument("campaign", nargs="*", default=["A", "B"], help="campagne da lanciare: A, B, ablations_A, scale (solo --variant sd) (default: A B)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
-    invalid = [c for c in args.campaign if c not in ("A", "B", "ablations_A")]
+    invalid = [c for c in args.campaign if c not in ("A", "B", "ablations_A", "scale")]
     if invalid:
-        parser.error(f"campagne non valide: {invalid} (scegliere tra A, B, ablations_A)")
+        parser.error(f"campagne non valide: {invalid} (scegliere tra A, B, ablations_A, scale)")
 
     # 1) stress test: con STRESS_DONE = False si eseguono gli stress test (prima SS, poi SD), riprendendo dai run non ancora
     #    completati. Se M_STAR e' gia' impostato per entrambe le varianti si prosegue subito con le campagne, altrimenti ci si
@@ -216,3 +265,8 @@ if __name__ == '__main__':
                 CFL_Runner(OUT_B[variant], threads=THREADS).run_all(campaign_B(variant), label_fn=block_label_B)
             elif campaign == "ablations_A":
                 run_ablations_A(variant, CFL_Runner(OUT_A[variant], threads=THREADS))
+            elif campaign == "scale":
+                if variant not in SCALE_VARIANTS:
+                    print(f"scale: prova di scala definita solo per {SCALE_VARIANTS}, salto {variant}")
+                    continue
+                run_scale(variant)
