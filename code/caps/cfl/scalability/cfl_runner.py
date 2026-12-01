@@ -19,6 +19,7 @@ from caps.cfl.solver.single_source.sscfl_critical_resources import SSCFL_Critica
 from caps.cfl.solver.multi_source.mscfl_heuristic_solver import MSCFL_Heuristic_solver
 from caps.cfl.solver.multi_source.mscfl_critical_resources import MSCFL_Critical_Resources
 from caps.general.component_repair import Component_Repair
+from caps.general.general_solver import ELASTIC_COLUMNS
 from utils import implementation
 
 
@@ -76,7 +77,8 @@ class CFL_Instance_Settings:
     resource_weights: str = "linear"
     family: str = "quadrants"
     family_params: dict = field(default_factory=dict)   # parametri della famiglia (n_hotspots, sigma, noise, obstacles, ...)
-    repair_mode: str = "global"    # "global" (repair attuale) o "components" (caps/general/component_repair.py)
+    # "global" (repair attuale), "components" (caps/general/component_repair.py) o "elastic" (workflow/specs/repair-elastic.md)
+    repair_mode: str = "global"
     sim_activation_lambda: float = 0.0   # peso λ del termine cooperativo (costi di attivazione) nella similarità; 0 = similarità attuale
     sim_activation_h: str = "linear"     # forma di h(r) nel termine cooperativo (solo "linear")
 
@@ -367,6 +369,8 @@ class CFL_Runner:
                             after_release=helper._close_empty_facilities)
                     elif settings.repair_mode == "global":
                         repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources)
+                    elif settings.repair_mode == "elastic":   # workflow/specs/repair-elastic.md (E8)
+                        repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources, repair_mode="elastic")
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
@@ -541,6 +545,8 @@ class CFL_Runner:
             "repair_n_reopens": None,
             "repair_component_times": None,
             "repair_wall_time": None,
+            # repair elastico (workflow/specs/repair-elastic.md, E9); None con gli altri repair
+            **{key: None for key in ELASTIC_COLUMNS},
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
 
@@ -554,6 +560,11 @@ class CFL_Runner:
                 cols["repair_status"] = repair_solver.status
                 cols["repair_n_resolutions"] = len(repair_solver.resolution_times)
                 cols["repair_time"] = sum(repair_solver.model_times) + sum(repair_solver.resolution_times)
+                if getattr(repair_solver, "repair_mode", "global") == "elastic":
+                    # E9: i modelli elastici entrano nel tempo del repair (i rilasci sono già in critical_resources_time);
+                    # repair_n_resolutions continua a contare solo i repair model
+                    cols.update(repair_solver.elastic_columns())
+                    cols["repair_time"] += sum(repair_solver.elastic_times)
                 time_heuristic += cols["repair_time"]
                 if isinstance(repair_solver, Component_Repair):
                     # i clienti delle componenti chiuse escono da released_units: si contano tutti quelli rilasciati almeno
@@ -570,7 +581,9 @@ class CFL_Runner:
                     in_repair = sum(critical_resources.creation_times[1:]) + sum(critical_resources.release_times)
                     time_heuristic += repair_solver.wall_time - in_repair - cols["repair_time"]
                 else:
-                    cols["final_tolerance"] = critical_resources.current_tol
+                    # il repair elastico non usa la tolleranza (resta quella del rilascio iniziale, 0): None
+                    cols["final_tolerance"] = (None if repair_solver.repair_mode == "elastic"
+                                               else critical_resources.current_tol)
                     cols["released_clients"] = len(critical_resources.released_units)
                     cols["released_quantity"] = sum(critical_resources.removed_units_by_client.values())
                     repair_lb = _attr(repair_solver.m, "ObjBound")

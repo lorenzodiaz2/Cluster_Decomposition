@@ -78,6 +78,16 @@ class CFL_Critical_Resources(General_Critical_Resources, ABC):
         else:
             self.critical_resources.discard(fid)
 
+    # ----- repair elastico (workflow/specs/repair-elastic.md) -----
+
+    def released_amount(self) -> float:
+        # nel CFL il progresso si misura sulla domanda rilasciata (nel caso divisibile un cliente si rilascia a più riprese)
+        return sum(self.removed_units_by_client.values())
+
+    def _unit_resources(self, candidate: Client):
+        # il rilascio tocca solo la facility da cui si rilascia (impostata da _get_candidates)
+        return [self._current_fid]
+
     # ----- repair per componenti (caps/general/component_repair.py) -----
 
     def _unit_key(self, candidate: Client) -> int:

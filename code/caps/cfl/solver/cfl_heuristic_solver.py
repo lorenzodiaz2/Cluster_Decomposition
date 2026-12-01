@@ -39,9 +39,10 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         time_limit: int,
         verbose: bool,
         scope: set | None = None,
-        initial_release: bool = True
+        initial_release: bool = True,
+        repair_mode: str = "global"
     ):
-        super().__init__(time_limit, verbose)
+        super().__init__(time_limit, verbose, repair_mode)
         # repair per componenti (caps/general/component_repair.py): scope = id dei clienti della componente, il modello
         # contiene solo quelli; initial_release = False perché il rilascio lo gestisce il repair per componenti
         self.scope = scope
@@ -125,6 +126,8 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
 
     def _handle_infeasibility(self):
+        if self.critical_resources and self.repair_mode == "elastic":   # workflow/specs/repair-elastic.md
+            return self._handle_infeasibility_elastic()
         if self.critical_resources:
             # il progresso si misura sulla quantità rilasciata: nel caso a domanda divisibile si rilasciano unità anche da clienti già rilasciati
             before = sum(self.critical_resources.removed_units_by_client.values())
@@ -149,6 +152,36 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
                         self.fac_by_id[new_facility.id] = new_facility
             return changed
 
+
+    # ------------------------------------------------------------------ repair elastico
+
+    def _after_elastic_release(self):
+        # come dopo i rilasci del repair attuale: facility rimaste vuote chiuse, costo della parte fissa aggiornato
+        self._close_empty_facilities()
+        self.fixed_cost_before = total_solution_cost(self.clients, self.facilities)
+
+    def _elastic_clients(self):
+        """Clienti rilasciati e domanda rilasciata, come nel repair model."""
+        cr = self.critical_resources
+        clients = [c for c in self.clients if cr.removed_units_by_client.get(c.id, 0) > 0
+                   and (self.scope is None or c.id in self.scope)]
+        return clients, {c.id: cr.removed_units_by_client[c.id] for c in clients}
+
+    def _elastic_capacity(self, m, x, fid, load, loads, taus):
+        """
+        Vincolo di capacità elastico della facility fid (E8): carico riassegnato ≤ ρ_f x_f + τ_f, con τ_f ≤ λ_f^fix =
+        capacità − capacità residua; le facility chiuse nella parte fissa (R^0) hanno λ^fix = 0, quindi niente τ e si
+        possono usare solo aprendole.
+        """
+        rho = self.critical_resources.left_caps[fid]
+        fixed_load = self.fac_by_id[fid].capacity - rho
+        if fixed_load > 1e-9:
+            tau = m.addVar(lb=0, ub=fixed_load)
+            m.addConstr(load <= rho * x[fid] + tau)
+            taus.append(tau)
+        else:
+            m.addConstr(load <= rho * x[fid])
+        loads[fid] = (load, rho)
 
     @abstractmethod
     def _set_constraints(self):

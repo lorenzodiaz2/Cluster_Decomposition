@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 import networkx as nx
 import gurobipy as gp
 from gurobipy import GRB
@@ -9,6 +11,8 @@ from caps.cfl.solver.single_source.sscfl_critical_resources import SSCFL_Critica
 
 
 class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
+    INTEGRAL_LOADS = True   # domande intere servite per intero: carichi interi (repair elastico)
+
     def __init__(
         self,
         G: nx.Graph,
@@ -18,9 +22,10 @@ class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
         time_limit: int | None = 1800,
         verbose: bool | None = False,
         scope: set | None = None,
-        initial_release: bool = True
+        initial_release: bool = True,
+        repair_mode: str = "global"
     ):
-        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release)
+        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode)
 
 
 
@@ -46,6 +51,31 @@ class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
             client_by_id = {c.id: c for c in self.clients}
             self.m.addConstrs((gp.quicksum(client_by_id[cid].demand * self.y[fid, cid] for cid in self.E[fid]) <= self.fac_by_id[fid].capacity * self.x[fid] for fid in self.E.keys()))
             self.m.addConstrs((self.y[fid, cid] <= self.x[fid] for (fid, cid) in self.y.keys()))
+
+
+    def _set_elastic_model(self, m):
+        """
+        Modello elastico del SS-CFL (workflow/specs/repair-elastic.md, E8): come il repair model, ma una facility resta
+        candidata se la sua capacità piena (non la residua) basta per la domanda rilasciata del cliente.
+        """
+        clients, demand = self._elastic_clients()
+        E = defaultdict(list)
+        for c in clients:
+            for f in c.k_facilities:
+                if f.capacity >= demand[c.id]:
+                    E[f.id].append(c.id)
+
+        x = m.addVars(sorted(E.keys()), vtype=GRB.BINARY)
+        y = m.addVars([(fid, cid) for fid, cids in E.items() for cid in cids], vtype=GRB.BINARY)
+        m.addConstrs(x[fid] == 1 for fid in x.keys() if self.fac_by_id[fid].is_open)
+        m.addConstrs(gp.quicksum(y[f.id, c.id] for f in c.k_facilities if (f.id, c.id) in y) == 1 for c in clients)
+        m.addConstrs(y[fid, cid] <= x[fid] for (fid, cid) in y.keys())
+
+        loads, taus = {}, []
+        for fid, cids in E.items():
+            load = gp.quicksum(demand[cid] * y[fid, cid] for cid in cids)
+            self._elastic_capacity(m, x, fid, load, loads, taus)
+        return loads, taus
 
 
     def _assign_solutions(self):

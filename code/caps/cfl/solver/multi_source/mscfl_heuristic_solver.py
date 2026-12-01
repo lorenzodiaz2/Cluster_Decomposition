@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 import networkx as nx
 import gurobipy as gp
 from gurobipy import GRB
@@ -18,9 +20,10 @@ class MSCFL_Heuristic_solver(CFL_Heuristic_Solver):
         time_limit: int | None = 1800,
         verbose: bool | None = False,
         scope: set | None = None,
-        initial_release: bool = True
+        initial_release: bool = True,
+        repair_mode: str = "global"
     ):
-        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release)
+        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode)
 
 
     def _set_variables(self):
@@ -45,6 +48,32 @@ class MSCFL_Heuristic_solver(CFL_Heuristic_Solver):
             demand = {c.id: c.demand for c in self.clients}
             self.m.addConstrs(self.y[fid, cid] <= min(demand[cid], self.fac_by_id[fid].capacity) * self.x[fid]
                               for (fid, cid) in self.y.keys())
+
+
+    def _set_elastic_model(self, m):
+        """
+        Modello elastico dell'MS-CFL (workflow/specs/repair-elastic.md, E8): come il repair model, ma una facility resta
+        candidata se ha capacità piena positiva, e i vincoli forti usano la capacità piena, fino alla quale può salire la
+        capacità effettiva con τ.
+        """
+        clients, demand = self._elastic_clients()
+        E = defaultdict(list)
+        for c in clients:
+            for f in c.k_facilities:
+                if f.capacity > 0:
+                    E[f.id].append(c.id)
+
+        x = m.addVars(sorted(E.keys()), vtype=GRB.BINARY)
+        y = m.addVars([(fid, cid) for fid, cids in E.items() for cid in cids], vtype=GRB.CONTINUOUS, lb=0)
+        m.addConstrs(x[fid] == 1 for fid in x.keys() if self.fac_by_id[fid].is_open)
+        m.addConstrs(gp.quicksum(y[f.id, c.id] for f in c.k_facilities if (f.id, c.id) in y) == demand[c.id] for c in clients)
+        m.addConstrs(y[fid, cid] <= min(demand[cid], self.fac_by_id[fid].capacity) * x[fid] for (fid, cid) in y.keys())
+
+        loads, taus = {}, []
+        for fid, cids in E.items():
+            load = gp.quicksum(y[fid, cid] for cid in cids)
+            self._elastic_capacity(m, x, fid, load, loads, taus)
+        return loads, taus
 
 
     def _assign_solutions(self):

@@ -1,4 +1,5 @@
 from collections import defaultdict
+import math
 import networkx as nx
 import heapq
 
@@ -11,9 +12,17 @@ class MCPA_Critical_Resources(General_Critical_Resources):
     def __init__(
         self,
         G: nx.Graph,
-        od_pairs: list[OD_Pair]
+        od_pairs: list[OD_Pair],
+        option_weighting: tuple = ("exponential", 1.0)
     ):
         self.G = G
+        # score dei rilasci: "current" = score di sempre; "elastic" = score del repair elastico (E10 di
+        # workflow/specs/repair-elastic.md), impostato dal solver con repair_mode = "elastic" prima del rilascio iniziale
+        self.score_mode = "current"
+        # pesi delle opzioni dello score elastico: stessa forma delle probabilità delle opzioni della similarità
+        # (OD_Pair.build_visits_count), quindi (weighting, beta) dell'ambiente
+        self.option_weighting = option_weighting
+        self._option_weights_cache: dict = {}
         super().__init__(od_pairs)
 
         self.critical_od_pairs = set()
@@ -65,6 +74,78 @@ class MCPA_Critical_Resources(General_Critical_Resources):
 
 
     def _compute_score(self, candidate: Agent):
+        if self.score_mode == "elastic":
+            return self._compute_score_elastic(candidate)
+        return self._compute_score_current(candidate)
+
+
+    def _option_weights(self, od: OD_Pair) -> list[float]:
+        """
+        π(o) dei cammini candidati della coppia OD, nello stesso ordine di paths_by_od: ∝ peso del ritardo in più rispetto
+        al cammino minimo, normalizzati sui cammini della coppia (come in OD_Pair.build_visits_count, ma sui cammini
+        attuali: dopo un'estensione dell'orizzonte da parte dei cluster i pesi della similarità non vengono ricalcolati).
+        """
+        paths = self.paths_by_od[od]
+        cached = self._option_weights_cache.get(od)
+        if cached is not None and len(cached) == len(paths):
+            return cached
+        weighting, beta = self.option_weighting
+        min_len = len(od.k_shortest_paths[0].visits)
+        raw = []
+        for visits in paths:
+            c = len(visits) - min_len
+            if weighting == "uniform":
+                w = 1.0
+            elif weighting == "inverse":
+                w = 1.0 / (c + 1.0)
+            elif weighting in ("exponential", "exponential_unscaled"):
+                w = math.exp(-beta * c)
+            else:
+                raise ValueError(f"'{weighting}' non supportato nello score elastico")
+            raw.append(w)
+        total = sum(raw)
+        weights = [w / total for w in raw]
+        self._option_weights_cache[od] = weights
+        return weights
+
+
+    def _compute_score_elastic(self, candidate: Agent):
+        """
+        Score del repair elastico (E10 di workflow/specs/repair-elastic.md), tupla confrontata in ordine lessicografico
+        (vince la più grande):
+          1. Σ π(o) sulle alternative libere: un'alternativa è libera se tutte le sue risorse hanno capacità residua ≥ 1
+             (+1 sulle risorse del cammino attuale, che il rilascio libererebbe); le versioni ritardate lunghe pesano poco
+          2. -(minore aumento di ritardo tra le alternative libere)
+          3. numero di risorse critiche sul cammino attuale (nei giri elastici: risorse con d_r > 0)
+          4. -id dell'agente: spareggio finale deterministico
+        """
+        a_visits = tuple(candidate.path.visits)
+        own = {(v, t) for t, v in enumerate(a_visits)}
+        od = self.od_by_agent[candidate]
+        weights = self._option_weights(od)
+
+        mass = 0.0
+        best_increase = float("inf")
+        for visits, w in zip(self.paths_by_od[od], weights):
+            if visits == a_visits:
+                continue
+            free = True
+            for (v, t) in self.resources_by_path[visits]:
+                res = self.residuals.get((v, t), self.capacities[v] - len(self.agents_per_resource.get((v, t), ())))
+                if (v, t) in own:
+                    res += 1
+                if res < 1:
+                    free = False
+                    break
+            if free:
+                mass += w
+                best_increase = min(best_increase, len(visits) - len(a_visits))
+
+        n_critical = len(own & self.critical_resources)
+        return mass, -best_increase, n_critical, -candidate.id
+
+
+    def _compute_score_current(self, candidate: Agent):
         """
         Ritorna una tupla confrontata in ordine lessicografico (vince la più grande):
           1. score: max sulle alternative del residuo minimo lungo l'alternativa (+1 sui nodi condivisi con il path attuale)
@@ -128,6 +209,16 @@ class MCPA_Critical_Resources(General_Critical_Resources):
 
     def _update_residuals(self):
         self.residuals = {(v, t): (self.capacities[v] - len(agents)) for (v, t), agents in self.agents_per_resource.items()}
+
+    # ----- repair elastico (workflow/specs/repair-elastic.md) -----
+
+    def _residual_of(self, resource) -> float:
+        # le risorse senza agenti fissi escono da residuals: il loro residuo è la capacità piena
+        return self.residuals.get(resource, self.capacities[resource[0]])
+
+    def _unit_resources(self, agent: Agent):
+        # rilasciare un agente libera un'unità su tutte le risorse del suo cammino
+        return [(v, t) for t, v in enumerate(agent.path.visits)]
 
     # ----- repair per componenti (caps/general/component_repair.py) -----
 

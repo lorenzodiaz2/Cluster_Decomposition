@@ -330,6 +330,45 @@ def run_repair_components_A1() -> None:
                                                                        f"q={st.n_quadrants} offset={st.offset}")
 
 
+# ----- repair elastico (workflow/specs/repair-elastic.md, Task 2) -----
+# run "solo euristica" con repair_mode = "elastic" sulle istanze già risolte: prima le 18 di scale_random (con le
+# impostazioni della prova di scala, come i loro run di riferimento), poi le 120 della campagna A1, nella cartella della
+# campagna A e con le impostazioni della campagna (similarità nella versione completa, nessun NodefileStart)
+
+def campaign_repair_elastic_random() -> list[MCPA_Instance_Settings]:
+    return [replace(st, repair_mode="elastic") for st in campaign_scale_random()]
+
+
+def campaign_repair_elastic_A1() -> list[MCPA_Instance_Settings]:
+    return [replace(st, repair_mode="elastic") for st in campaign_A_base()]
+
+
+def block_label_repair_elastic(st: MCPA_Instance_Settings) -> str:
+    what = st.family_params.get("offset_set", f"offset={st.offset}")
+    return f"repair elastico {what} q={st.n_quadrants}"
+
+
+def run_repair_elastic() -> None:
+    # A1: serve un run di riferimento senza errori e con il file d'istanza per ogni istanza; si controlla prima di
+    # iniziare, così un riferimento mancante si scopre subito e non dopo le ore di scale_random
+    runner_A = MCPA_Runner(OUT_A, threads=THREADS)
+    settings_A1 = campaign_repair_elastic_A1()
+
+    def usable(instance_id):
+        ref = runner_A.global_references.get(instance_id)
+        return (ref is not None and not ref.get("error") and not ref.get("global_error")
+                and os.path.isfile(os.path.join(runner_A.instances_dir, f"{instance_id}.json.gz")))
+    missing = [st.instance_id for st in settings_A1 if not usable(st.instance_id)]
+    if missing:
+        raise SystemExit(f"{OUT_A}: manca un run di riferimento utilizzabile per {len(missing)} istanze "
+                         f"(per esempio {missing[0]})")
+
+    run_scale(OUT_SCALE_RANDOM, campaign_repair_elastic_random(), block_label_repair_elastic, run_global=False)
+    runner_A = MCPA_Runner(OUT_A, threads=THREADS)   # riletto: la ripresa salta i run già fatti
+    runner_A.run_all(settings_A1, run_global=False, label_fn=lambda st: f"repair elastico {block_label_A(st)} "
+                                                                       f"q={st.n_quadrants} offset={st.offset}")
+
+
 def campaign_tuning() -> list[MCPA_Instance_Settings]:
     # istanze di taratura (tipo A1): 4 offset x 2 q x 3 repliche = 24, con la prima variante di similarità
     return _independent_seeds([_quadrant_settings(q, o, r, **TUNING_VARIANTS[0])
@@ -486,14 +525,16 @@ def remove_runs_B(first: int = 101, last: int = 117):
 
 def expected_runs_A() -> list[MCPA_Instance_Settings]:
     # tutti i run che il codice attuale prevede nella cartella della campagna A: campagna + ablazioni + A1 con il repair
-    # per componenti (le tre liste delle ablazioni devono restare uguali a quelle di run_ablations_A)
+    # per componenti + A1 con il repair elastico (le tre liste delle ablazioni devono restare uguali a quelle di
+    # run_ablations_A)
     base = campaign_A_base()
     reduced = [st for st in base if st.n_quadrants in Q_REDUCED]
     return (campaign_A()
             + [replace(st, partitioner="random") for st in base]
             + [replace(st, max_cluster_size=round(f * M_STAR)) for st in reduced for f in (0.5, 0.75, 1.25, 1.5)]
             + [replace(st, k=k) for st in reduced for k in (5, 15)]
-            + campaign_repair_components_A1())
+            + campaign_repair_components_A1()
+            + campaign_repair_elastic_A1())
 
 
 def remove_unexpected_runs_A(dry_run: bool = True, out_dir: str = OUT_A):
@@ -580,11 +621,11 @@ if __name__ == '__main__':
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B; rilanciando riprende dai run non ancora completati
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: tuning, tuning_similarity, A, B, ablations_A, infeasible_attempts, "
-                             "scale, scale_random, scale_groups, scale_cap56, repair_components, repair_components_A1 "
-                             "(default: A B)")
+                             "scale, scale_random, scale_groups, scale_cap56, repair_components, repair_components_A1, "
+                             "repair_elastic (default: A B)")
     args = parser.parse_args()
     valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
-             "scale_random", "scale_groups", "scale_cap56", "repair_components", "repair_components_A1")
+             "scale_random", "scale_groups", "scale_cap56", "repair_components", "repair_components_A1", "repair_elastic")
     invalid = [c for c in args.campaign if c not in valid]
     if invalid:
         parser.error(f"campagne non valide: {invalid} (scegliere tra {', '.join(valid)})")
@@ -640,6 +681,8 @@ if __name__ == '__main__':
             run_scale(OUT_SCALE, campaign_repair_components_control(), block_label_repair, run_global=False)
         elif campaign == "repair_components_A1":
             run_repair_components_A1()
+        elif campaign == "repair_elastic":   # workflow/specs/repair-elastic.md, Task 3
+            run_repair_elastic()
         elif campaign == "scale_random":
             run_scale(OUT_SCALE_RANDOM, campaign_scale_random(), block_label_random)
         elif campaign == "scale_groups":

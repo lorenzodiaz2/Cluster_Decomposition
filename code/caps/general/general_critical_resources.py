@@ -3,6 +3,8 @@ import math
 import time
 from abc import ABC, abstractmethod
 
+EPS_RELEASE = 1e-6     # sotto questa soglia la domanda ancora da liberare su una risorsa è uno zero numerico
+
 
 class General_Critical_Resources(ABC):
     def __init__(
@@ -135,6 +137,86 @@ class General_Critical_Resources(ABC):
         self.creation_times.append(time.perf_counter() - start)
         self.critical_resources_per_tol.append(len(self.critical_resources))
         return True
+
+    # ----- repair elastico (workflow/specs/repair-elastic.md) -----
+
+    def release_by_violation(self, d: dict) -> int:
+        """
+        Rilascio mirato del repair elastico (E4, E8): d = {risorsa: d_r}, domanda fissa da liberare su ogni risorsa secondo
+        il modello elastico. Si parte dalla risorsa con d_r più grande (a parità residuo più piccolo, poi id), si rilascia
+        l'unità con lo score massimo tra quelle fisse sulla risorsa, e d scende della capacità liberata su tutte le risorse
+        toccate dal rilascio (nel CPA tutto il cammino dell'agente); si ripete finché tutti i d_r sono zero.
+        Ritorna il numero di risorse con d_r > 0 da cui non c'era nulla da rilasciare (atteso 0: per E2 su ogni risorsa
+        con d_r > 0 c'è almeno d_r di carico fisso).
+        """
+        start = time.perf_counter()
+        d = {r: v for r, v in d.items() if v > EPS_RELEASE}
+        self.critical_resources_per_tol.append(len(d))
+        # coda con aggiornamento pigro: una voce è valida solo se coincide con lo stato attuale della risorsa
+        heap = [(-v, self._residual_of(r), r) for r, v in d.items()]
+        heapq.heapify(heap)
+        uncovered = 0
+        while d:
+            entry = heapq.heappop(heap)
+            r = entry[2]
+            if r not in d:
+                continue
+            current = (-d[r], self._residual_of(r), r)
+            if current != entry:
+                heapq.heappush(heap, current)
+                continue
+
+            candidates = self._free_candidates(r)
+            if not candidates:
+                uncovered += 1
+                del d[r]
+                continue
+
+            # lo score vede come critiche le risorse ancora da liberare (CPA: risorse con d_r > 0 sul cammino)
+            self.critical_resources = set(d)
+            self._assign_scores(candidates)
+            best = max(self.scores, key=self.scores.get)
+
+            touched = self._unit_resources(best)
+            watched = [q for q in (touched if touched is not None else list(d)) if q in d]
+            if r not in watched:
+                watched.append(r)
+            before = {q: self._residual_of(q) for q in watched}
+            self._recompute(best)
+            freed_on_r = self._residual_of(r) - before[r]
+            for q in watched:
+                freed = self._residual_of(q) - before[q]
+                if freed > 0:
+                    d[q] -= freed
+                    if d[q] <= EPS_RELEASE:
+                        del d[q]
+                    else:
+                        heapq.heappush(heap, (-d[q], self._residual_of(q), q))
+            # r è tra le risorse controllate: se il rilascio ha liberato qualcosa su r, la sua voce è già stata rimessa
+            # nella coda qui sopra
+            if r in d and freed_on_r <= 0:
+                # il rilascio non ha liberato nulla su r (non dovrebbe succedere): si evita di ripeterlo all'infinito
+                uncovered += 1
+                del d[r]
+
+        self.critical_resources = set()
+        self._heap = []
+        self._finalize_release()
+        self.release_times.append(time.perf_counter() - start)
+        self.released_units_per_tol.append(len(self.released_units))
+        return uncovered
+
+    def released_amount(self) -> float:
+        """Quanto è stato rilasciato finora (CPA: agenti; il CFL conta la domanda): misura il progresso di un giro."""
+        return len(self.released_units)
+
+    def _residual_of(self, resource) -> float:
+        """Capacità residua attuale di una risorsa (il CPA non tiene le risorse senza carico fisso nel dizionario)."""
+        return self.residuals[resource]
+
+    def _unit_resources(self, candidate):
+        """Risorse la cui capacità residua cambia rilasciando il candidato; None = controllarle tutte."""
+        return None
 
     def _free_candidates(self, resource):
         """Candidati al rilascio su una risorsa, senza le unità bloccate (vuote nel repair attuale: stessi candidati di prima)."""

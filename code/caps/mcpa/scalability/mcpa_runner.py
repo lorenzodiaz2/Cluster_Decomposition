@@ -16,6 +16,7 @@ from caps.mcpa.elements.mcpa_environment import MCPA_Environment
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 from caps.mcpa.solver.mcpa_heuristic_solver import MCPA_Heuristic_Solver
 from caps.general.component_repair import Component_Repair
+from caps.general.general_solver import ELASTIC_COLUMNS
 from utils import implementation
 
 
@@ -62,7 +63,8 @@ class MCPA_Instance_Settings:
     resource_weights: str = "linear"
     family: str = "quadrants"
     family_params: dict = field(default_factory=dict)   # parametri specifici della famiglia (L_min, L_max, n_hotspots, sigma, noise, obstacles, ...)
-    repair_mode: str = "global"    # "global" (repair attuale) o "components" (caps/general/component_repair.py)
+    # "global" (repair attuale), "components" (caps/general/component_repair.py) o "elastic" (workflow/specs/repair-elastic.md)
+    repair_mode: str = "global"
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -315,7 +317,9 @@ class MCPA_Runner:
 
             critical_resources, repair_solver = None, None
             if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
-                critical_resources = MCPA_Critical_Resources(env.G, env.elements)
+                # option_weighting: pesi π delle opzioni dello score del repair elastico, come nella similarità (con gli
+                # altri repair non viene usato)
+                critical_resources = MCPA_Critical_Resources(env.G, env.elements, option_weighting=env.sim_method)
                 if not critical_resources.is_initially_feasible:
                     if settings.repair_mode == "components":   # workflow/specs/repair-components.md
                         cr = critical_resources
@@ -323,6 +327,8 @@ class MCPA_Runner:
                             env.G, env.elements, cr, scope=entities, initial_release=False))
                     elif settings.repair_mode == "global":
                         repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources)
+                    elif settings.repair_mode == "elastic":   # workflow/specs/repair-elastic.md
+                        repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources, repair_mode="elastic")
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
@@ -501,6 +507,8 @@ class MCPA_Runner:
             "repair_n_reopens": None,
             "repair_component_times": None,
             "repair_wall_time": None,
+            # repair elastico (workflow/specs/repair-elastic.md, E9); None con gli altri repair
+            **{key: None for key in ELASTIC_COLUMNS},
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
 
@@ -517,6 +525,11 @@ class MCPA_Runner:
                 cols["repair_status"] = repair_solver.status
                 cols["repair_n_resolutions"] = len(repair_solver.resolution_times)
                 cols["repair_time"] = sum(repair_solver.model_times) + sum(repair_solver.resolution_times)
+                if getattr(repair_solver, "repair_mode", "global") == "elastic":
+                    # E9: i modelli elastici entrano nel tempo del repair (i rilasci sono già in critical_resources_time);
+                    # repair_n_resolutions continua a contare solo i repair model
+                    cols.update(repair_solver.elastic_columns())
+                    cols["repair_time"] += sum(repair_solver.elastic_times)
                 time_heuristic += cols["repair_time"]
 
                 if isinstance(repair_solver, Component_Repair):
@@ -538,7 +551,9 @@ class MCPA_Runner:
                     if repair_solver.status == "OPTIMAL":
                         cols["heuristic_UB"] = cols["heuristic_LB"] = sum(a.delay for a in env.agents)
                 else:
-                    cols["final_tolerance"] = critical_resources.current_tol
+                    # il repair elastico non usa la tolleranza (resta quella del rilascio iniziale, 0): None
+                    cols["final_tolerance"] = (None if repair_solver.repair_mode == "elastic"
+                                               else critical_resources.current_tol)
                     cols["released_agents"] = len(critical_resources.released_units)
                     repair_ub, repair_lb = _attr(repair_solver.m, "ObjVal"), _attr(repair_solver.m, "ObjBound")
                 if repair_ub is not None:
