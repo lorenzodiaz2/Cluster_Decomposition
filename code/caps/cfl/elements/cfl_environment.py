@@ -5,23 +5,12 @@ import multiprocessing as mp
 from typing import Callable
 
 from caps.cfl.elements.cfl_cluster import CFL_Cluster
-from caps.cfl.elements.client import Client
+from caps.cfl.elements.client import Client, Resource_Weights
 from caps.cfl.elements.facility import Facility
 from caps.general.general_environment import General_Environment, Quadrant, Coord
 from caps.cfl.elements.cfl_parallel import init_cfl, find_facilities_for_clients
 from utils.instance_generators import make_hotspots, sample_point_hotspot
 from utils.read_instance import read_or_instance, read_tbed1_instance
-
-
-class Resource_Weights(dict):
-    """
-    Pesi di competizione per risorsa (come il dizionario usato finora) più i pesi cooperativi in `coop`
-    (costi di attivazione nella similarità, workflow/specs/similarity-activation.md). Si usa solo con λ > 0: con λ = 0
-    la similarità riceve il dizionario semplice e il calcolo resta quello di prima.
-    """
-    def __init__(self, weights: dict, coop: dict):
-        super().__init__(weights)
-        self.coop = coop
 
 
 class CFL_Environment(General_Environment):

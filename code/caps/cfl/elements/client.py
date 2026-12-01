@@ -8,6 +8,19 @@ from utils import parallel
 MAX_STORED_FACILITIES = 100
 
 
+class Resource_Weights(dict):
+    """
+    Pesi di competizione per risorsa (come il dizionario usato finora) più i pesi cooperativi in `coop`
+    (costi di attivazione nella similarità, workflow/specs/similarity-activation.md). Si usa solo con λ > 0: con λ = 0
+    la similarità riceve il dizionario semplice e il calcolo resta quello di prima. Sta qui e non in cfl_environment.py
+    perché i processi della similarità importano già questo modulo: con l'avvio "spawn" (Windows) ricostruire l'oggetto
+    da cfl_environment.py faceva importare a ogni processo anche NJ e PyTorch (circa 25 s in più a ogni calcolo).
+    """
+    def __init__(self, weights: dict, coop: dict):
+        super().__init__(weights)
+        self.coop = coop
+
+
 class Client:
     def __init__(self, client_id, position, demand):
         self.id = client_id
@@ -129,7 +142,7 @@ class Client:
             sim += c1.option_weights[f_id] * c2.option_weights[f_id] * w_r
 
         # termine cooperativo (costi di attivazione, workflow/specs/similarity-activation.md): presente solo con λ > 0
-        # (Resource_Weights in cfl_environment.py); non è moltiplicato per la domanda, perché l'apertura non dipende da essa
+        # (Resource_Weights, qui sopra); non è moltiplicato per la domanda, perché l'apertura non dipende da essa
         coop = getattr(rw, "coop", None)
         if coop:
             sim_coop = 0.0
