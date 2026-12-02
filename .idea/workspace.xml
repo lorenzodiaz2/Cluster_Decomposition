@@ -6,11 +6,11 @@
   <component name="ChangeListManager">
     <list default="true" id="78a00ca3-0ef7-4ca6-964d-30ff4dbae609" name="Changes" comment="minor modifications in client.py">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/code/analysis/scale_test.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/analysis/scale_test.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/code/caps/cfl/elements/cfl_environment.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/cfl/elements/cfl_environment.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/code/caps/cfl/elements/client.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/cfl/elements/client.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/code/caps/cfl/scalability/cfl_runner.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/caps/cfl/scalability/cfl_runner.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/code/main_cfl.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/main_cfl.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/results/cfl/sd/scale_test/incumbents.csv" beforeDir="false" afterPath="$PROJECT_DIR$/code/results/cfl/sd/scale_test/incumbents.csv" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/results/mcpa/campaign_A/clusters.csv" beforeDir="false" afterPath="$PROJECT_DIR$/code/results/mcpa/campaign_A/clusters.csv" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/results/mcpa/campaign_A/results.jsonl" beforeDir="false" afterPath="$PROJECT_DIR$/code/results/mcpa/campaign_A/results.jsonl" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/results/mcpa/scale_random/clusters.csv" beforeDir="false" afterPath="$PROJECT_DIR$/code/results/mcpa/scale_random/clusters.csv" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/results/mcpa/scale_random/results.jsonl" beforeDir="false" afterPath="$PROJECT_DIR$/code/results/mcpa/scale_random/results.jsonl" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -41,23 +41,23 @@
 }</component>
   <component name="NextEditCompletionFeaturesState">
     <decayedCancelled>
-      <entry key="MS100" value="1.0000748628211031" />
-      <entry key="MS500" value="1.4037332534080487" />
-      <entry key="S2" value="3.239167284077561" />
-      <entry key="S5" value="4.169783014852239" />
-      <entry key="S10" value="4.560447345216189" />
-      <entry key="S30" value="4.84768270705659" />
-      <entry key="S60" value="4.92309210950459" />
-      <entry key="M2" value="4.961356872159697" />
-      <entry key="M5" value="4.984497103297274" />
-      <entry key="M10" value="4.992240923817244" />
-      <entry key="M15" value="4.994825585968874" />
-      <entry key="M30" value="4.997412073537447" />
-      <entry key="H1" value="5.000988203466514" />
-      <entry key="H2" value="5.330786463646672" />
-      <entry key="H4" value="9.271647172875754" />
-      <entry key="D1" value="52.484543145589875" />
-      <entry key="W1" value="94.30734532050569" />
+      <entry key="MS100" value="1.0337524130392866" />
+      <entry key="MS500" value="2.2380720904881564" />
+      <entry key="S2" value="3.945957908231189" />
+      <entry key="S5" value="4.535840925259166" />
+      <entry key="S10" value="4.760144052537052" />
+      <entry key="S30" value="4.91825078436979" />
+      <entry key="S60" value="4.958914947151334" />
+      <entry key="M2" value="4.990825172956552" />
+      <entry key="M5" value="5.5292044686789925" />
+      <entry key="M10" value="6.935516807443034" />
+      <entry key="M15" value="7.97243474737238" />
+      <entry key="M30" value="9.562209303380731" />
+      <entry key="H1" value="10.651452882372821" />
+      <entry key="H2" value="11.317992230603735" />
+      <entry key="H4" value="12.311409622296292" />
+      <entry key="D1" value="45.8616582947241" />
+      <entry key="W1" value="100.59853939950537" />
     </decayedCancelled>
     <decayedSelected>
       <entry key="MS100" value="0.0" />
@@ -67,35 +67,35 @@
       <entry key="S10" value="0.0" />
       <entry key="S30" value="0.0" />
       <entry key="S60" value="0.0" />
-      <entry key="M2" value="1.95086279771093E-179" />
-      <entry key="M5" value="3.281638141913941E-72" />
-      <entry key="M10" value="1.8115292274523055E-36" />
-      <entry key="M15" value="1.486039078521711E-24" />
-      <entry key="M30" value="1.2190320252239944E-12" />
-      <entry key="H1" value="1.104097833193684E-6" />
-      <entry key="H2" value="0.0010507647996893658" />
-      <entry key="H4" value="0.03248026224007174" />
-      <entry key="D1" value="0.7650936370100849" />
-      <entry key="W1" value="1.7164380427180594" />
+      <entry key="M2" value="6.7735462E-316" />
+      <entry key="M5" value="8.55709664120923E-127" />
+      <entry key="M10" value="9.250457632576481E-64" />
+      <entry key="M15" value="9.493845188274907E-43" />
+      <entry key="M30" value="9.743636481455433E-22" />
+      <entry key="H1" value="3.121479854454791E-11" />
+      <entry key="H2" value="5.587042886410328E-6" />
+      <entry key="H4" value="0.002368414829600012" />
+      <entry key="D1" value="0.4945242931981372" />
+      <entry key="W1" value="1.6126972733723794" />
     </decayedSelected>
     <decayedShown>
-      <entry key="MS100" value="0.9331003016498631" />
-      <entry key="MS500" value="1.382180927414144" />
-      <entry key="S2" value="3.2252861460276963" />
-      <entry key="S5" value="4.162543442091461" />
-      <entry key="S10" value="4.556475473011697" />
-      <entry key="S30" value="4.846272674285253" />
-      <entry key="S60" value="4.922375808268228" />
-      <entry key="M2" value="4.9609958595019" />
-      <entry key="M5" value="4.984352006057616" />
-      <entry key="M10" value="4.9921682593915" />
-      <entry key="M15" value="4.994777117250812" />
-      <entry key="M30" value="4.99738782628721" />
-      <entry key="H1" value="5.000977176729845" />
-      <entry key="H2" value="5.331830643085184" />
-      <entry key="H4" value="9.304117989170747" />
-      <entry key="D1" value="53.24959502508301" />
-      <entry key="W1" value="96.02376631420921" />
+      <entry key="MS100" value="0.977962006296917" />
+      <entry key="MS500" value="2.2123694517210644" />
+      <entry key="S2" value="3.934304325381839" />
+      <entry key="S5" value="4.530452761052488" />
+      <entry key="S10" value="4.757311597168977" />
+      <entry key="S30" value="4.91727410038446" />
+      <entry key="S60" value="4.958422417380525" />
+      <entry key="M2" value="4.990576364608828" />
+      <entry key="M5" value="5.5290772551282545" />
+      <entry key="M10" value="6.935416594147985" />
+      <entry key="M15" value="7.972349927486755" />
+      <entry key="M30" value="9.562153082838174" />
+      <entry key="H1" value="10.651420040592116" />
+      <entry key="H2" value="11.317979975322041" />
+      <entry key="H4" value="12.313768069233328" />
+      <entry key="D1" value="46.356153996341185" />
+      <entry key="W1" value="102.21122042416727" />
     </decayedShown>
   </component>
   <component name="ProjectColorInfo">{
@@ -182,6 +182,8 @@
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
       <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
+      <option name="RUN_TOOL" value="" />
+      <option name="RUN_AS_SCRIPT" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/code/main.py" />
       <option name="PARAMETERS" value="infeasible_attempts" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -205,6 +207,8 @@
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
       <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
+      <option name="RUN_TOOL" value="" />
+      <option name="RUN_AS_SCRIPT" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/code/main_cfl.py" />
       <option name="PARAMETERS" value="A B ablations_A" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -215,7 +219,6 @@
       <method v="2" />
     </configuration>
     <list>
-      <item itemvalue="LaTeX.tex" />
       <item itemvalue="Python.main" />
       <item itemvalue="Python.main_cfl" />
     </list>

@@ -1,0 +1,147 @@
+nohup: input ignorato
+Set parameter Username
+Set parameter LicenseID to value 2881268
+Academic license - for non-commercial use only - expires 2027-11-04
+Set parameter Threads to value 12
+30-11-2026 23:32:58  [pilota f_r ss lambda=2.5 q=9 offset=-6  1/60]  ss_quadrants_e05304435c79_38d492ec  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.04938217413251981  speedup=18.32857270558084
+30-11-2026 23:34:43  [pilota f_r ss lambda=2.5 q=9 offset=-6  2/60]  ss_quadrants_1fa92bcaac1b_0dfcac32  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.07841479759527954  speedup=17.380003744493415
+30-11-2026 23:39:09  [pilota f_r ss lambda=2.5 q=9 offset=-6  3/60]  ss_quadrants_2c3ed666d0f2_8d5c6c3c  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.05575141428220054  speedup=6.810642882253272
+30-11-2026 23:40:52  [pilota f_r ss lambda=2.5 q=9 offset=-6  4/60]  ss_quadrants_eb18df046c9a_159a1989  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.12648428214717972  speedup=17.58848374407782
+30-11-2026 23:42:11  [pilota f_r ss lambda=2.5 q=9 offset=-6  5/60]  ss_quadrants_406e5574c284_6272a93e  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=0.0381794325783485  speedup=24.244267661184214
+30-11-2026 23:42:37  [pilota f_r ss lambda=2.5 q=9 offset=0  6/60]  ss_quadrants_ea76ea0141ec_818f340b  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=2.997320160790353  speedup=73.00087949463472
+30-11-2026 23:43:00  [pilota f_r ss lambda=2.5 q=9 offset=0  7/60]  ss_quadrants_39d1c0f965e9_104ef87c  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.274255009310798  speedup=83.96697236119063
+30-11-2026 23:43:20  [pilota f_r ss lambda=2.5 q=9 offset=0  8/60]  ss_quadrants_8cb5c4ec880c_1767b8b0  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=4.277933853284516  speedup=99.4620407977531
+30-11-2026 23:44:03  [pilota f_r ss lambda=2.5 q=9 offset=0  9/60]  ss_quadrants_412c74728e5f_7a9dd137  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=4.158629931171705  speedup=43.02339524639061
+30-11-2026 23:44:35  [pilota f_r ss lambda=2.5 q=9 offset=0  10/60]  ss_quadrants_7a95f05e6971_a6de4d18  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.2012164722305316  speedup=58.92661138049996
+30-11-2026 23:45:03  [pilota f_r ss lambda=2.5 q=9 offset=5  11/60]  ss_quadrants_20e1389fe3ec_bb134b2b  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.272483276478482  speedup=68.5764803297333
+30-11-2026 23:45:25  [pilota f_r ss lambda=2.5 q=9 offset=5  12/60]  ss_quadrants_928d744a5d37_4f40b406  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.004276366634036  speedup=86.62703161486371
+30-11-2026 23:45:46  [pilota f_r ss lambda=2.5 q=9 offset=5  13/60]  ss_quadrants_2ddeee728bba_cc1d8ced  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=2.9894462783021063  speedup=115.67870836062734
+30-11-2026 23:46:10  [pilota f_r ss lambda=2.5 q=9 offset=5  14/60]  ss_quadrants_e23e3483516c_f00e6204  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.7545702182311573  speedup=76.38083867319037
+30-11-2026 23:46:42  [pilota f_r ss lambda=2.5 q=9 offset=5  15/60]  ss_quadrants_bf1974e0db68_a86e3095  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.901028046506132  speedup=67.31007668498589
+30-11-2026 23:48:08  [pilota f_r ss lambda=10 q=9 offset=-6  16/60]  ss_quadrants_e05304435c79_d29df835  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.04938217413251981  speedup=21.13190409534182
+30-11-2026 23:49:45  [pilota f_r ss lambda=10 q=9 offset=-6  17/60]  ss_quadrants_1fa92bcaac1b_58d6d7f1  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.07841479759527954  speedup=18.772232522916905
+30-11-2026 23:53:54  [pilota f_r ss lambda=10 q=9 offset=-6  18/60]  ss_quadrants_2c3ed666d0f2_213564fd  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.05575141428220054  speedup=7.277595352742145
+30-11-2026 23:55:32  [pilota f_r ss lambda=10 q=9 offset=-6  19/60]  ss_quadrants_eb18df046c9a_0bb00ab0  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.12648428214717972  speedup=18.70736294484312
+30-11-2026 23:56:50  [pilota f_r ss lambda=10 q=9 offset=-6  20/60]  ss_quadrants_406e5574c284_94a8d31f  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=0.0381794325783485  speedup=23.326990054470418
+30-11-2026 23:57:13  [pilota f_r ss lambda=10 q=9 offset=0  21/60]  ss_quadrants_ea76ea0141ec_1ccb4802  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=2.720836749795012  speedup=81.55382972669649
+30-11-2026 23:57:48  [pilota f_r ss lambda=10 q=9 offset=0  22/60]  ss_quadrants_39d1c0f965e9_5f4443e7  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.6350167188443447  speedup=54.30575631019604
+30-11-2026 23:58:13  [pilota f_r ss lambda=10 q=9 offset=0  23/60]  ss_quadrants_8cb5c4ec880c_809a2ec1  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=5.283015040720494  speedup=75.62768913644103
+30-11-2026 23:58:49  [pilota f_r ss lambda=10 q=9 offset=0  24/60]  ss_quadrants_412c74728e5f_335b15b0  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=4.541855318457759  speedup=51.758190851409324
+30-11-2026 23:59:07  [pilota f_r ss lambda=10 q=9 offset=0  25/60]  ss_quadrants_7a95f05e6971_6e0dc1ec  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.497357662777944  speedup=109.51294744278803
+30-11-2026 23:59:29  [pilota f_r ss lambda=10 q=9 offset=5  26/60]  ss_quadrants_20e1389fe3ec_8777a36a  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.064527694971163  speedup=86.74407984515038
+30-11-2026 23:59:50  [pilota f_r ss lambda=10 q=9 offset=5  27/60]  ss_quadrants_928d744a5d37_87c0c7b5  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.513318563552991  speedup=99.9917382988132
+01-12-2026 00:00:19  [pilota f_r ss lambda=10 q=9 offset=5  28/60]  ss_quadrants_2ddeee728bba_5bd2a7cd  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.7880783754604015  speedup=64.71434524234722
+01-12-2026 00:00:37  [pilota f_r ss lambda=10 q=9 offset=5  29/60]  ss_quadrants_e23e3483516c_4539b883  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.7706242426125596  speedup=107.73367922519938
+01-12-2026 00:01:01  [pilota f_r ss lambda=10 q=9 offset=5  30/60]  ss_quadrants_bf1974e0db68_562ff1cb  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.031221582297666  speedup=77.82276166127863
+01-12-2026 00:02:27  [pilota f_r ss lambda=40 q=9 offset=-6  31/60]  ss_quadrants_e05304435c79_2ec16465  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.04938217413251981  speedup=21.272757626298237
+01-12-2026 00:04:04  [pilota f_r ss lambda=40 q=9 offset=-6  32/60]  ss_quadrants_1fa92bcaac1b_4141f0e0  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.07841479759527954  speedup=18.76443364715125
+01-12-2026 00:08:15  [pilota f_r ss lambda=40 q=9 offset=-6  33/60]  ss_quadrants_2c3ed666d0f2_d51c4af8  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.05575141428220054  speedup=7.235817252808563
+01-12-2026 00:09:53  [pilota f_r ss lambda=40 q=9 offset=-6  34/60]  ss_quadrants_eb18df046c9a_8c595174  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.12648428214717972  speedup=19.075840558058317
+01-12-2026 00:11:09  [pilota f_r ss lambda=40 q=9 offset=-6  35/60]  ss_quadrants_406e5574c284_b866ce90  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=0.0381794325783485  speedup=23.965411934170948
+01-12-2026 00:11:28  [pilota f_r ss lambda=40 q=9 offset=0  36/60]  ss_quadrants_ea76ea0141ec_2d56c8da  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=2.6193428394296343  speedup=100.80532910368203
+01-12-2026 00:11:52  [pilota f_r ss lambda=40 q=9 offset=0  37/60]  ss_quadrants_39d1c0f965e9_d5484c33  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=2.8267278253324744  speedup=80.96282935952523
+01-12-2026 00:12:12  [pilota f_r ss lambda=40 q=9 offset=0  38/60]  ss_quadrants_8cb5c4ec880c_6a15bc31  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=4.899136908082232  speedup=93.77460108398117
+01-12-2026 00:12:30  [pilota f_r ss lambda=40 q=9 offset=0  39/60]  ss_quadrants_412c74728e5f_d9bb4cc4  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=4.07995452053682  speedup=106.17136254255237
+01-12-2026 00:13:17  [pilota f_r ss lambda=40 q=9 offset=0  40/60]  ss_quadrants_7a95f05e6971_694253f2  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.317379599162429  speedup=41.41608674798743
+01-12-2026 00:13:44  [pilota f_r ss lambda=40 q=9 offset=5  41/60]  ss_quadrants_20e1389fe3ec_3cf52fc5  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=2.252169191841585  speedup=69.84508537551375
+01-12-2026 00:14:15  [pilota f_r ss lambda=40 q=9 offset=5  42/60]  ss_quadrants_928d744a5d37_8528fa5b  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=2.8409500747076097  speedup=60.910136737059005
+01-12-2026 00:14:40  [pilota f_r ss lambda=40 q=9 offset=5  43/60]  ss_quadrants_2ddeee728bba_ecae849c  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.5091253790402983  speedup=89.752377551828
+01-12-2026 00:15:15  [pilota f_r ss lambda=40 q=9 offset=5  44/60]  ss_quadrants_e23e3483516c_bc166d70  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=4.520502542750314  speedup=54.26767094406438
+01-12-2026 00:15:37  [pilota f_r ss lambda=40 q=9 offset=5  45/60]  ss_quadrants_bf1974e0db68_32fea85f  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.7037417604718432  speedup=87.80631807816683
+01-12-2026 00:17:02  [pilota f_r ss lambda=160 q=9 offset=-6  46/60]  ss_quadrants_e05304435c79_711cac11  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.04938217413251981  speedup=21.36105431266644
+01-12-2026 00:18:41  [pilota f_r ss lambda=160 q=9 offset=-6  47/60]  ss_quadrants_1fa92bcaac1b_a3030aa6  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.07841479759527954  speedup=18.583033342001727
+01-12-2026 00:22:50  [pilota f_r ss lambda=160 q=9 offset=-6  48/60]  ss_quadrants_2c3ed666d0f2_7a60dcc0  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.05575141428220054  speedup=7.263403505814606
+01-12-2026 00:24:26  [pilota f_r ss lambda=160 q=9 offset=-6  49/60]  ss_quadrants_eb18df046c9a_6077652b  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=-0.12648428214717972  speedup=18.89846225726294
+01-12-2026 00:25:43  [pilota f_r ss lambda=160 q=9 offset=-6  50/60]  ss_quadrants_406e5574c284_e08b05ac  heur only  ss quadrants q=9 off=-6 r=3.0 M=150 part=nj  gap=0.0381794325783485  speedup=23.866711052024332
+01-12-2026 00:26:03  [pilota f_r ss lambda=160 q=9 offset=0  51/60]  ss_quadrants_ea76ea0141ec_f623646d  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.0023198608083517  speedup=95.3189054113835
+01-12-2026 00:26:24  [pilota f_r ss lambda=160 q=9 offset=0  52/60]  ss_quadrants_39d1c0f965e9_f3ea7f10  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.550280846140966  speedup=100.00138518000381
+01-12-2026 00:26:47  [pilota f_r ss lambda=160 q=9 offset=0  53/60]  ss_quadrants_8cb5c4ec880c_1ce015fc  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.491921824764957  speedup=83.31560352713502
+01-12-2026 00:27:08  [pilota f_r ss lambda=160 q=9 offset=0  54/60]  ss_quadrants_412c74728e5f_36781c2c  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=4.067264938176355  speedup=123.14332645278903
+01-12-2026 00:27:33  [pilota f_r ss lambda=160 q=9 offset=0  55/60]  ss_quadrants_7a95f05e6971_86fc4234  heur only  ss quadrants q=9 off=0 r=3.0 M=150 part=nj  gap=3.6274803071093826  speedup=78.01824113726273
+01-12-2026 00:27:54  [pilota f_r ss lambda=160 q=9 offset=5  56/60]  ss_quadrants_20e1389fe3ec_6afd3241  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=2.5938105043178954  speedup=107.43318637510059
+01-12-2026 00:28:16  [pilota f_r ss lambda=160 q=9 offset=5  57/60]  ss_quadrants_928d744a5d37_e38cfd67  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=2.8316760265856047  speedup=87.4868389434797
+01-12-2026 00:28:35  [pilota f_r ss lambda=160 q=9 offset=5  58/60]  ss_quadrants_2ddeee728bba_41475d0c  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.2906121985112176  speedup=103.1641302162053
+01-12-2026 00:28:52  [pilota f_r ss lambda=160 q=9 offset=5  59/60]  ss_quadrants_e23e3483516c_5231fa3b  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.601798050730717  speedup=113.81351300506084
+01-12-2026 00:29:10  [pilota f_r ss lambda=160 q=9 offset=5  60/60]  ss_quadrants_bf1974e0db68_276c93bf  heur only  ss quadrants q=9 off=5 r=3.0 M=150 part=nj  gap=3.537281456630412  speedup=112.57369381417742
+Set parameter NodefileStart to value 1e+100
+Set parameter Threads to value 12
+Set parameter NodefileStart to value 10
+01-12-2026 00:34:10  [pilota f_r sd lambda=2.5 q=25 offset=-6  1/36]  sd_quadrants_dda48238ca9f_60019528  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.13383383458492754  speedup=9.517145114943373
+01-12-2026 00:39:05  [pilota f_r sd lambda=2.5 q=25 offset=-6  2/36]  sd_quadrants_517452975a2e_dde6289a  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.0645624054341617  speedup=9.886144691778
+01-12-2026 00:44:05  [pilota f_r sd lambda=2.5 q=25 offset=-6  3/36]  sd_quadrants_44520afdf7b2_bad3370e  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.02362248018392952  speedup=9.615671980167946
+01-12-2026 00:47:55  [pilota f_r sd lambda=2.5 q=25 offset=0  4/36]  sd_quadrants_fcfd55ed4962_f5061b5c  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.556786709391258  speedup=13.524286141918756
+01-12-2026 00:51:46  [pilota f_r sd lambda=2.5 q=25 offset=0  5/36]  sd_quadrants_63c49dccd969_806be233  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.6622001097555357  speedup=13.462485535571181
+01-12-2026 00:55:29  [pilota f_r sd lambda=2.5 q=25 offset=0  6/36]  sd_quadrants_9807d16f5111_0c156735  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.512955442113953  speedup=14.292074734871141
+01-12-2026 00:59:12  [pilota f_r sd lambda=2.5 q=25 offset=5  7/36]  sd_quadrants_660502b346d6_c42c0519  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.2675047310083807  speedup=14.357426882477483
+01-12-2026 01:03:04  [pilota f_r sd lambda=2.5 q=25 offset=5  8/36]  sd_quadrants_73d8d3f2598d_d4ce9b0e  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.36283907454653  speedup=13.354631089137307
+01-12-2026 01:06:37  [pilota f_r sd lambda=2.5 q=25 offset=5  9/36]  sd_quadrants_7f52b1c4615a_134036c0  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.437527229400654  speedup=15.577101342045513
+01-12-2026 01:11:39  [pilota f_r sd lambda=10 q=25 offset=-6  10/36]  sd_quadrants_dda48238ca9f_6d526f00  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.13383383458492754  speedup=9.533376591953246
+01-12-2026 01:16:29  [pilota f_r sd lambda=10 q=25 offset=-6  11/36]  sd_quadrants_517452975a2e_71bbd8d5  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.0645624054341617  speedup=10.110334120368307
+01-12-2026 01:21:29  [pilota f_r sd lambda=10 q=25 offset=-6  12/36]  sd_quadrants_44520afdf7b2_797b6b61  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.15259579153296998  speedup=9.678335021074645
+01-12-2026 01:25:13  [pilota f_r sd lambda=10 q=25 offset=0  13/36]  sd_quadrants_fcfd55ed4962_e41d5144  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.4872512522304646  speedup=14.285032849959611
+01-12-2026 01:28:43  [pilota f_r sd lambda=10 q=25 offset=0  14/36]  sd_quadrants_63c49dccd969_6eabf059  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.423628439809701  speedup=15.834379761621454
+01-12-2026 01:32:23  [pilota f_r sd lambda=10 q=25 offset=0  15/36]  sd_quadrants_9807d16f5111_432550ea  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.5614089336642714  speedup=14.72325488738639
+01-12-2026 01:35:54  [pilota f_r sd lambda=10 q=25 offset=5  16/36]  sd_quadrants_660502b346d6_b1bd0637  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.0655920519059205  speedup=15.8931433723614
+01-12-2026 01:39:19  [pilota f_r sd lambda=10 q=25 offset=5  17/36]  sd_quadrants_73d8d3f2598d_330bfcac  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.002722745423303  speedup=16.760727205099684
+01-12-2026 01:43:04  [pilota f_r sd lambda=10 q=25 offset=5  18/36]  sd_quadrants_7f52b1c4615a_c5c8957f  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.6698383843726554  speedup=14.040726927269596
+01-12-2026 01:48:06  [pilota f_r sd lambda=40 q=25 offset=-6  19/36]  sd_quadrants_dda48238ca9f_9ef058d9  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.13383383458492754  speedup=9.511047308463654
+01-12-2026 01:52:57  [pilota f_r sd lambda=40 q=25 offset=-6  20/36]  sd_quadrants_517452975a2e_d1a13032  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.0645624054341617  speedup=10.097675576606811
+01-12-2026 01:57:56  [pilota f_r sd lambda=40 q=25 offset=-6  21/36]  sd_quadrants_44520afdf7b2_8db21ee9  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.15259579153296998  speedup=9.662073512968552
+01-12-2026 02:01:41  [pilota f_r sd lambda=40 q=25 offset=0  22/36]  sd_quadrants_fcfd55ed4962_b1a26a88  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.5148424757131043  speedup=14.084449235440049
+01-12-2026 02:05:12  [pilota f_r sd lambda=40 q=25 offset=0  23/36]  sd_quadrants_63c49dccd969_c480b632  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.428445953777001  speedup=15.89817682743639
+01-12-2026 02:09:01  [pilota f_r sd lambda=40 q=25 offset=0  24/36]  sd_quadrants_9807d16f5111_85f0daac  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.398930986214913  speedup=13.637416696915775
+01-12-2026 02:12:34  [pilota f_r sd lambda=40 q=25 offset=5  25/36]  sd_quadrants_660502b346d6_52d6db3d  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.083614940975038  speedup=15.63565421722072
+01-12-2026 02:16:08  [pilota f_r sd lambda=40 q=25 offset=5  26/36]  sd_quadrants_73d8d3f2598d_b261c031  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.223762078245684  speedup=15.615928180290036
+01-12-2026 02:19:55  [pilota f_r sd lambda=40 q=25 offset=5  27/36]  sd_quadrants_7f52b1c4615a_593da246  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.3357084098308403  speedup=13.91015843316412
+01-12-2026 02:25:00  [pilota f_r sd lambda=160 q=25 offset=-6  28/36]  sd_quadrants_dda48238ca9f_a19ffec1  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.04918154675623484  speedup=9.331759294662882
+01-12-2026 02:29:51  [pilota f_r sd lambda=160 q=25 offset=-6  29/36]  sd_quadrants_517452975a2e_ad2d1d96  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.0645624054341617  speedup=10.103830829744926
+01-12-2026 02:34:50  [pilota f_r sd lambda=160 q=25 offset=-6  30/36]  sd_quadrants_44520afdf7b2_1a4ed753  heur only  sd quadrants q=25 off=-6 r=3.0 M=400 part=nj  gap=-0.06822009363462404  speedup=9.636161020492779
+01-12-2026 02:38:43  [pilota f_r sd lambda=160 q=25 offset=0  31/36]  sd_quadrants_fcfd55ed4962_92975bb1  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.3532665988034047  speedup=13.357373830629257
+01-12-2026 02:42:25  [pilota f_r sd lambda=160 q=25 offset=0  32/36]  sd_quadrants_63c49dccd969_8b2bd827  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.5020352251035765  speedup=14.449326290101176
+01-12-2026 02:46:14  [pilota f_r sd lambda=160 q=25 offset=0  33/36]  sd_quadrants_9807d16f5111_ed2f48ef  heur only  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.153557535415223  speedup=13.709097852389313
+01-12-2026 02:50:14  [pilota f_r sd lambda=160 q=25 offset=5  34/36]  sd_quadrants_660502b346d6_55a65947  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.001315107686762  speedup=12.673768312441261
+01-12-2026 02:53:42  [pilota f_r sd lambda=160 q=25 offset=5  35/36]  sd_quadrants_73d8d3f2598d_0986ce99  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=1.9341991523792526  speedup=16.422865424592516
+01-12-2026 02:58:09  [pilota f_r sd lambda=160 q=25 offset=5  36/36]  sd_quadrants_7f52b1c4615a_d4bb5b5f  heur only  sd quadrants q=25 off=5 r=3.0 M=400 part=nj  gap=2.1648504453442423  speedup=10.579853065883636
+Set parameter NodefileStart to value 1e+100
+Set parameter Username
+Set parameter LicenseID to value 2881268
+Academic license - for non-commercial use only - expires 2027-11-04
+Set parameter Threads to value 12
+Set parameter NodefileStart to value 10
+01-12-2026 03:32:07  [scale sd offset casuali {-6, 0} q=25  1/18]  sd_quadrants_4ac65c35910a_12d411da  global+heur  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=1.9139411342821706  speedup=14.181967406023817
+01-12-2026 04:06:44  [scale sd offset casuali {-6, 0} q=25  2/18]  sd_quadrants_ce293b23cf9d_ad50c0ba  global+heur  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=1.5885000183389608  speedup=10.589678357839315
+01-12-2026 04:40:35  [scale sd offset casuali {-6, 0} q=25  3/18]  sd_quadrants_794c45780d76_7e210cf7  global+heur  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=1.4527922502908992  speedup=14.780910179690727
+01-12-2026 05:14:38  [scale sd offset casuali {-6, 0, 5} q=25  4/18]  sd_quadrants_37aaab01cf87_e19594b3  global+heur  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=2.5768030423522603  speedup=13.366359068595164
+01-12-2026 05:48:39  [scale sd offset casuali {-6, 0, 5} q=25  5/18]  sd_quadrants_23ef20535ebc_f2fdbadc  global+heur  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=1.3668545146559805  speedup=14.508308875509666
+01-12-2026 06:22:45  [scale sd offset casuali {-6, 0, 5} q=25  6/18]  sd_quadrants_46d58382ba7a_6847f9f0  global+heur  sd quadrants q=25 off=0 r=3.0 M=400 part=nj  gap=1.42561346571228  speedup=13.85831262479742
+01-12-2026 07:01:17  [scale sd offset casuali {-6, 0} q=36  7/18]  sd_quadrants_83eec6f9d51f_7fb6cc9a  global+heur  sd quadrants q=36 off=0 r=3.0 M=400 part=nj  gap=1.8507616560840954  speedup=6.474187415259024
+01-12-2026 07:39:18  [scale sd offset casuali {-6, 0} q=36  8/18]  sd_quadrants_64849725cd61_2fde732d  global+heur  sd quadrants q=36 off=0 r=3.0 M=400 part=nj  gap=1.1521761034050944  speedup=7.425275135191747
+01-12-2026 08:17:23  [scale sd offset casuali {-6, 0} q=36  9/18]  sd_quadrants_268d6e0534d3_20729739  global+heur  sd quadrants q=36 off=0 r=3.0 M=400 part=nj  gap=1.3198537996368818  speedup=7.303800106920155
+01-12-2026 08:55:42  [scale sd offset casuali {-6, 0, 5} q=36  10/18]  sd_quadrants_a317e7ec26e3_82d80e63  global+heur  sd quadrants q=36 off=0 r=3.0 M=400 part=nj  gap=1.324309491565521  speedup=7.085994783054888
+01-12-2026 09:33:37  [scale sd offset casuali {-6, 0, 5} q=36  11/18]  sd_quadrants_9aefba9787cc_56899d09  global+heur  sd quadrants q=36 off=0 r=3.0 M=400 part=nj  gap=1.4961842024445673  speedup=7.643399287870819
+01-12-2026 10:11:50  [scale sd offset casuali {-6, 0, 5} q=36  12/18]  sd_quadrants_8f698f764a17_cadebc16  global+heur  sd quadrants q=36 off=0 r=3.0 M=400 part=nj  gap=1.9368468328243809  speedup=6.903121455638526
+01-12-2026 10:59:19  [scale sd offset casuali {-6, 0} q=49  13/18]  sd_quadrants_dea66a9b19b8_19169630  global+heur  sd quadrants q=49 off=0 r=3.0 M=400 part=nj  gap=1.9556411320021763  speedup=3.4270452853769533
+01-12-2026 11:46:01  [scale sd offset casuali {-6, 0} q=49  14/18]  sd_quadrants_73e6ec2b1b8a_82a11581  global+heur  sd quadrants q=49 off=0 r=3.0 M=400 part=nj  gap=1.6631943230801223  speedup=3.9985062963307687
+01-12-2026 12:32:46  [scale sd offset casuali {-6, 0} q=49  15/18]  sd_quadrants_46a5a2cc429d_f291610d  global+heur  sd quadrants q=49 off=0 r=3.0 M=400 part=nj  gap=0.9583266653418613  speedup=3.9275486586760486
+01-12-2026 13:19:44  [scale sd offset casuali {-6, 0, 5} q=49  16/18]  sd_quadrants_ffde8fdc8300_b2f98cb6  global+heur  sd quadrants q=49 off=0 r=3.0 M=400 part=nj  gap=1.5976256070931232  speedup=3.7216333830604893
+01-12-2026 14:06:08  [scale sd offset casuali {-6, 0, 5} q=49  17/18]  sd_quadrants_4444879c2f52_bfaccbf4  global+heur  sd quadrants q=49 off=0 r=3.0 M=400 part=nj  gap=1.5879972231203088  speedup=4.034043154603088
+01-12-2026 14:53:04  [scale sd offset casuali {-6, 0, 5} q=49  18/18]  sd_quadrants_cbcf5ddaed8d_41433352  global+heur  sd quadrants q=49 off=0 r=3.0 M=400 part=nj  gap=1.7460912834122904  speedup=3.8298859927430273
+Set parameter NodefileStart to value 1e+100
+Set parameter Username
+Set parameter LicenseID to value 2881268
+Academic license - for non-commercial use only - expires 2027-11-04
+Set parameter Threads to value 12
+Set parameter NodefileStart to value 10
+01-12-2026 15:31:22  [scale ss q=49 offset=-6  1/27]  ss_quadrants_c6200bdd0cef_b7f670df  global+heur  ss quadrants q=49 off=-6 r=3.0 M=150 part=nj  gap=-0.2684143686502177  speedup=4.158129061192731
+01-12-2026 16:06:03  [scale ss q=49 offset=-6  2/27]  ss_quadrants_098f3355f641_f1416829  global+heur  ss quadrants q=49 off=-6 r=3.0 M=150 part=nj  gap=-0.12255439550798386  speedup=8.20384795355364
+01-12-2026 16:40:50  [scale ss q=49 offset=-6  3/27]  ss_quadrants_1bc65ebee146_10914c0a  global+heur  ss quadrants q=49 off=-6 r=3.0 M=150 part=nj  gap=-0.2605087464948121  speedup=8.018628828140992
+01-12-2026 17:13:57  [scale ss q=49 offset=0  4/27]  ss_quadrants_9f10dccf2daa_3e8ab9de  global+heur  ss quadrants q=49 off=0 r=3.0 M=150 part=nj  gap=3.745307558294117  speedup=12.951228623729113
+01-12-2026 17:47:27  [scale ss q=49 offset=0  5/27]  ss_quadrants_010555403714_e3214249  global+heur  ss quadrants q=49 off=0 r=3.0 M=150 part=nj  gap=3.6323600510940253  speedup=11.146050052672061
+01-12-2026 18:20:41  [scale ss q=49 offset=0  6/27]  ss_quadrants_2cf8b849374a_b569457a  global+heur  ss quadrants q=49 off=0 r=3.0 M=150 part=nj  gap=3.877528631010932  speedup=12.244626176288333
+01-12-2026 18:53:32  [scale ss q=49 offset=5  7/27]  ss_quadrants_764b9e46498d_6f33a4a7  global+heur  ss quadrants q=49 off=5 r=3.0 M=150 part=nj  gap=3.558738582196445  speedup=14.617948500194164
+01-12-2026 19:26:29  [scale ss q=49 offset=5  8/27]  ss_quadrants_c0a2db04dc11_d5cb0490  global+heur  ss quadrants q=49 off=5 r=3.0 M=150 part=nj  gap=3.7933997630066343  speedup=13.914654718493802
+01-12-2026 19:59:56  [scale ss q=49 offset=5  9/27]  ss_quadrants_6083dcbaa382_e184e6e0  global+heur  ss quadrants q=49 off=5 r=3.0 M=150 part=nj  gap=3.3438587132112616  speedup=11.288582932328287
+01-12-2026 20:46:31  [scale ss q=81 offset=-6  10/27]  ss_quadrants_8ad72d845ae7_7594dcd9  global+heur  ss quadrants q=81 off=-6 r=3.0 M=150 part=nj  gap=-0.4759938059780376  speedup=2.250170127281379
+01-12-2026 21:42:26  [scale ss q=81 offset=-6  11/27]  ss_quadrants_dd3a52ad546f_b45ebd26  global+heur  ss quadrants q=81 off=-6 r=3.0 M=150 part=nj  gap=-0.48675012619447716  speedup=1.3256496893048413
+01-12-2026 22:25:16  [scale ss q=81 offset=-6  12/27]  ss_quadrants_754dd52fe937_e7a9f227  global+heur  ss quadrants q=81 off=-6 r=3.0 M=150 part=nj  gap=-0.5286730654012729  speedup=3.135004853838517
+01-12-2026 23:02:47  [scale ss q=81 offset=0  13/27]  ss_quadrants_447df17271bc_b902742c  global+heur  ss quadrants q=81 off=0 r=3.0 M=150 part=nj  gap=2.420674552583903  speedup=6.127647486886141
