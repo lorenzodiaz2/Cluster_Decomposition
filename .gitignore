@@ -1,22 +1,12 @@
+# Su GitHub va solo il codice: si ignora tutto ciò che sta nella radice tranne code/ e questo file
+# (paper, workflow, configurazione di Claude e di PyCharm, file ausiliari restano solo in locale)
+/*
+!/code/
+!/.gitignore
+
 # Python
 __pycache__/
 *.pyc
-.venv/
 
-# Paper: privato, non va su GitHub (resta solo in locale)
-paper/*.tex
-paper/bibliography.bib
-paper/latexmkrc
-paper/build/
-paper/references/*
-!paper/references/Thesis.pdf
-
-# PyCharm
-.idea/shelf/
-
-# Workflow con Claude (diario, specs, letteratura): privato, resta solo in locale
-workflow/
-
-# Configurazione di Claude: privata, resta solo in locale
-CLAUDE.md
-.claude/
+# Log dei lanci con nohup
+*.log

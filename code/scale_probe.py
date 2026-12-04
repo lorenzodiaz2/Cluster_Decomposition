@@ -16,8 +16,8 @@ m x m con m = ceil(sqrt(q)). D8 (specs): con offset negativo la griglia si allar
 adiacenti, così ogni blocco resta esattamente n0 x n0 come nello stress test. A q = 9 e offset 0 l'istanza coincide
 con quella della campagna A (replica 0).
 
-Non scrive in results/: l'output va in code/scale_probe/ (decisione del leader del 27/11/2026: così viaggia con git
-come i risultati delle campagne), oppure nella cartella data con --out-dir.
+L'output va in code/results/scale_probe/ (spostato lì dal leader il 04/12/2026; prima era code/scale_probe/), oppure
+nella cartella data con --out-dir: le prove locali vanno sempre in una cartella temporanea con --out-dir.
 
 Uso, dalla cartella code/:
     python scale_probe.py                                  # SS-CFL, poi CPA, poi MS-CFL, con le taglie di default
@@ -55,7 +55,7 @@ DEFAULT_OFFSET = 0
 DEFAULT_REPLICA = 0
 DEFAULT_GLOBAL_TIME_LIMIT = 300
 DEFAULT_WORKER_TIMEOUT_H = 6.0
-DEFAULT_OUT_DIR = os.path.join(CODE_DIR, "scale_probe")
+DEFAULT_OUT_DIR = os.path.join(CODE_DIR, "results", "scale_probe")
 
 
 # ------------------------------------------------------------------ misure e ambiente

@@ -1,6 +1,8 @@
 """
-Confronto tra il repair attuale (repair_mode = "global") e il repair per componenti ("components") istanza per istanza
-(Task 4 di workflow/specs/repair-components.md).
+Confronto tra il repair attuale (repair_mode = "global") e un repair alternativo istanza per istanza: il repair per
+componenti ("components", Task 4 di workflow/specs/repair-components.md, di default) o il repair elastico ("elastic",
+Task 4 di workflow/specs/repair-elastic.md, con --other elastic). Con il repair elastico si riportano anche le misure
+per giro: repair model e modelli elastici risolti, tempo dei modelli elastici, Σ τ del primo giro.
 
 Per ogni istanza con entrambi i run (stesso metodo a parte il repair):
   - agenti (o clienti) rilasciati, ammissibilità, tempo del repair e dell'euristica (t^H);
@@ -22,6 +24,7 @@ dipende da t^H) si riporta anche senza le istanze interessate. Con più righe pe
 
 Uso (da code/):
     python analysis/repair_compare.py results/mcpa/scale_random results/mcpa/scale_test
+    python analysis/repair_compare.py results/mcpa/scale_random results/mcpa/campaign_A --other elastic
     python analysis/repair_compare.py <cartella> ... --csv <file.csv>
 Su Windows lanciare con PYTHONIOENCODING=utf-8.
 """
@@ -35,7 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scale_test import (load_runs, load_incumbents, load_infeasible_times, infeasible_shift, heuristic_ok,   # noqa: E402
                         primal_gap, GOOD, DEFAULT_TIME_LIMIT)
 
-MODES = ("global", "components")
+OTHERS = ("components", "elastic")       # repair alternativi confrontati con quello attuale ("global")
+LABEL = {"global": "attuale", "components": "componenti", "elastic": "elastico"}
 # parità su un criterio: differenza di al più il 5% dei run del gruppo, almeno 1 run (1 su 18 in scale_random, 6 su 120
 # nella A1; decisione del leader del 01/12/2026, prima dei dati della A1)
 TIE_SHARE = 0.05
@@ -91,7 +95,8 @@ def same_before_repair(g: dict, c: dict, cluster_objs: dict) -> bool | None:
     return og == oc
 
 
-def compare_folder(folder: str) -> list[dict]:
+def compare_folder(folder: str, other: str = "components") -> list[dict]:
+    modes = ("global", other)
     runs = load_runs(folder)
     cluster_objs = load_cluster_objs(folder)
     incumbents = load_incumbents(folder)
@@ -117,13 +122,13 @@ def compare_folder(folder: str) -> list[dict]:
         by_instance.setdefault((r["instance_id"], method_key(r)), {})[r.get("repair_mode", "global")] = r
     out = []
     for (iid, _), pair in sorted(by_instance.items()):
-        if not all(m in pair for m in MODES):
+        if not all(m in pair for m in modes):
             continue
-        g, c = pair["global"], pair["components"]
+        g, c = pair["global"], pair[other]
         ref = g.get("global_reference") or g["id"]
         shift = infeasible_shift(g, infeasible_times)
         seq = [(t - (shift or 0.0), obj) for t, obj in incumbents.get(ref, [])]
-        ubs = {m: (pair[m]["heuristic_UB"] if heuristic_ok(pair[m]) else None) for m in MODES}
+        ubs = {m: (pair[m]["heuristic_UB"] if heuristic_ok(pair[m]) else None) for m in modes}
         cands = [obj for _, obj in seq] + [u for u in ubs.values() if u is not None]
         if not cands:
             continue
@@ -132,7 +137,7 @@ def compare_folder(folder: str) -> list[dict]:
         rec = {"folder": folder, "instance_id": iid, "q": g.get("n_quadrants"),
                "offset_set": (g.get("family_params") or {}).get("offset_set", g.get("offset")),
                "uncorrected": shift is None}
-        for m in MODES:
+        for m in modes:
             r = pair[m]
             ok = ubs[m] is not None
             t_h = r.get("heuristic_time") if ok else None
@@ -147,56 +152,87 @@ def compare_folder(folder: str) -> list[dict]:
                         f"{m}_t_h": t_h, f"{m}_gamma": g_h, f"{m}_good": ok and g_h <= GOOD, f"{m}_gamma_F_tH": g_f,
                         f"{m}_win": win, f"{m}_overlap": r["id"] in overlapped, f"{m}_error": r.get("error"),
                         f"{m}_code_version": r.get("code_version")})
-        rec["n_components"] = c.get("repair_n_components")
+        if other == "components":
+            rec["n_components"] = c.get("repair_n_components")
+        else:
+            # misure per giro del repair elastico (E9 di repair-elastic.md); per il repair attuale solo i repair model
+            objs = c.get("repair_elastic_objs") or []
+            rec.update({"global_n_repair_models": g.get("repair_n_resolutions"),
+                        "elastic_n_repair_models": c.get("repair_n_resolutions"),
+                        "elastic_n_elastic": c.get("repair_n_elastic"),
+                        "elastic_elastic_time": sum(c.get("repair_elastic_times") or []),
+                        "elastic_first_sum_tau": objs[0] if objs else None,
+                        "elastic_released_per_round": c.get("repair_elastic_released")})
         rec["same_before_repair"] = same_before_repair(g, c, cluster_objs)
-        rec["times_unreliable"] = rec["global_overlap"] or rec["components_overlap"]
+        rec["times_unreliable"] = rec["global_overlap"] or rec[f"{other}_overlap"]
         out.append(rec)
     return out
 
 
-def decide(recs: list[dict]) -> tuple[str, list[str]]:
+def decide(recs: list[dict], other: str = "components") -> tuple[str, list[str]]:
     lines = []
+    name_o = LABEL[other]
     crit = [("vittorie D1", "win"), ("buone soluzioni", "good"), ("ammissibili", "feasible")]
     for name, key in crit:
         a = sum(1 for r in recs if r[f"global_{key}"])
-        b = sum(1 for r in recs if r[f"components_{key}"])
-        lines.append(f"{name}: attuale {a}, componenti {b}")
+        b = sum(1 for r in recs if r[f"{other}_{key}"])
+        lines.append(f"{name}: attuale {a}, {name_o} {b}")
         if abs(a - b) > tie_threshold(len(recs)):
-            return ("attuale" if a > b else "componenti"), lines
+            return ("attuale" if a > b else name_o), lines
     tg = sorted(r["global_t_h"] for r in recs if r["global_t_h"] is not None)
-    tc = sorted(r["components_t_h"] for r in recs if r["components_t_h"] is not None)
+    tc = sorted(r[f"{other}_t_h"] for r in recs if r[f"{other}_t_h"] is not None)
     lines.append(f"tempo: a parità sui tre criteri; t^H mediano attuale {tg[len(tg) // 2] if tg else '-'}, "
-                 f"componenti {tc[len(tc) // 2] if tc else '-'} (il tempo decide solo se netto: lo valuta il leader)")
+                 f"{name_o} {tc[len(tc) // 2] if tc else '-'} (il tempo decide solo se netto: lo valuta il leader)")
     return "pari sui criteri 1–3 (di default il repair attuale)", lines
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Confronto tra i due repair (Task 4 di repair-components.md)")
+    parser = argparse.ArgumentParser(description="Confronto tra il repair attuale e un repair alternativo (Task 4 di "
+                                                 "repair-components.md e di repair-elastic.md)")
     parser.add_argument("folders", nargs="+", help="cartelle con results.jsonl (ed eventualmente incumbents.csv)")
+    parser.add_argument("--other", default="components", choices=OTHERS,
+                        help="repair da confrontare con quello attuale (default: components)")
     parser.add_argument("--csv", default=None, help="scrive anche la tabella per istanza in questo file CSV")
     args = parser.parse_args()
+    o = args.other
+    short = {"components": "comp", "elastic": "elast"}[o]
 
     def f(v, spec=".3f"):
         return "-" if v is None else format(v, spec)
 
     all_recs = []
     for folder in args.folders:
-        recs = compare_folder(folder)
+        recs = compare_folder(folder, o)
         all_recs += recs
         print(f"== {folder}: {len(recs)} istanze con entrambi i repair")
-        print("q | offset | rilasciati (att → comp) | ammissibile | Γ_H (att → comp) | buona | Γ_F(t^H) | t^H s | D1 | "
-              "componenti | tempi non affidabili")
+        last_col = "componenti" if o == "components" else "repair model (att → elast) | modelli elastici | Σ τ al 1° giro"
+        print(f"q | offset | rilasciati (att → {short}) | ammissibile | Γ_H (att → {short}) | buona | Γ_F(t^H) | t^H s | D1 | "
+              f"{last_col} | tempi non affidabili")
         for r in sorted(recs, key=lambda r: (r["q"] or 0, str(r["offset_set"]))):
-            print(f"{r['q']} | {r['offset_set']} | {r['global_released']} → {r['components_released']} | "
-                  f"{r['global_feasible']} → {r['components_feasible']} | {f(r['global_gamma'])} → {f(r['components_gamma'])} | "
-                  f"{r['global_good']} → {r['components_good']} | {f(r['global_gamma_F_tH'])} → {f(r['components_gamma_F_tH'])} | "
-                  f"{f(r['global_t_h'], '.0f')} → {f(r['components_t_h'], '.0f')} | {r['global_win']} → {r['components_win']} | "
-                  f"{r['n_components']} | {'sì' if r['times_unreliable'] else ''}")
-        fewer = sum(1 for r in recs if r["global_released"] is not None and r["components_released"] is not None
-                    and r["components_released"] < r["global_released"])
-        same = sum(1 for r in recs if r["global_released"] is not None and r["components_released"] == r["global_released"])
-        print(f"rilasci: meno con i componenti in {fewer}, uguali in {same}, su {len(recs)}")
-        for m, name in (("global", "attuale"), ("components", "componenti")):
+            if o == "components":
+                extra = f"{r['n_components']}"
+            else:
+                extra = (f"{r['global_n_repair_models']} → {r['elastic_n_repair_models']} | {r['elastic_n_elastic']} | "
+                         f"{f(r['elastic_first_sum_tau'], '.0f')}")
+            print(f"{r['q']} | {r['offset_set']} | {r['global_released']} → {r[f'{o}_released']} | "
+                  f"{r['global_feasible']} → {r[f'{o}_feasible']} | {f(r['global_gamma'])} → {f(r[f'{o}_gamma'])} | "
+                  f"{r['global_good']} → {r[f'{o}_good']} | {f(r['global_gamma_F_tH'])} → {f(r[f'{o}_gamma_F_tH'])} | "
+                  f"{f(r['global_t_h'], '.0f')} → {f(r[f'{o}_t_h'], '.0f')} | {r['global_win']} → {r[f'{o}_win']} | "
+                  f"{extra} | {'sì' if r['times_unreliable'] else ''}")
+        fewer = sum(1 for r in recs if r["global_released"] is not None and r[f"{o}_released"] is not None
+                    and r[f"{o}_released"] < r["global_released"])
+        same = sum(1 for r in recs if r["global_released"] is not None and r[f"{o}_released"] == r["global_released"])
+        print(f"rilasci: meno con {'i componenti' if o == 'components' else 'il repair elastico'} in {fewer}, "
+              f"uguali in {same}, su {len(recs)}")
+        if o == "elastic" and recs:
+            both = [r for r in recs if r["global_feasible"] and r["elastic_feasible"]]
+            worse = sum(1 for r in both if r["elastic_gamma"] > r["global_gamma"] + 1e-12)
+            better = sum(1 for r in both if r["elastic_gamma"] < r["global_gamma"] - 1e-12)
+            rep_t = [r["elastic_repair_time"] for r in recs if r["elastic_repair_time"] is not None]
+            el_t = sum(r["elastic_elastic_time"] for r in recs)
+            print(f"dove sono ammissibili entrambi ({len(both)}): Γ_H peggiore con il repair elastico in {worse}, "
+                  f"migliore in {better}; tempo dei modelli elastici {el_t:.0f} s su {sum(rep_t):.0f} s di repair elastico")
+        for m, name in (("global", "attuale"), (o, LABEL[o])):
             errs = [r for r in recs if r[f"{m}_error"]]
             vers = sorted({str(r[f"{m}_code_version"]) for r in recs})
             print(f"repair {name}: run con errore {len(errs)}"
@@ -204,19 +240,19 @@ def main():
         sb = [r["same_before_repair"] for r in recs]
         print(f"fasi prima del repair uguali nei due run (cluster, risorse critiche iniziali, obiettivi dei cluster): "
               f"sì {sb.count(True)}, no {sb.count(False)}, dati insufficienti {sb.count(None)}")
-        choice, lines = decide(recs)
+        choice, lines = decide(recs, o)
         for line in lines:
             print("  " + line)
         print(f"  scelta secondo il criterio: {choice}")
         if sb.count(False):
             same_recs = [r for r in recs if r["same_before_repair"]]
-            choice2, lines2 = decide(same_recs)
+            choice2, lines2 = decide(same_recs, o)
             print(f"  solo le {len(same_recs)} istanze con le fasi prima del repair uguali: "
                   + "; ".join(lines2) + f" -> {choice2}")
         reliable = [r for r in recs if not r["times_unreliable"]]
         if len(reliable) < len(recs):
             print(f"  senza le {len(recs) - len(reliable)} istanze con tempi non affidabili: vittorie D1 attuale "
-                  f"{sum(r['global_win'] for r in reliable)}, componenti {sum(r['components_win'] for r in reliable)} "
+                  f"{sum(r['global_win'] for r in reliable)}, {LABEL[o]} {sum(r[f'{o}_win'] for r in reliable)} "
                   f"su {len(reliable)}")
         if any(r["uncorrected"] for r in recs):
             print(f"  attenzione: {sum(r['uncorrected'] for r in recs)} istanze con tempi del modello completo non corretti")
