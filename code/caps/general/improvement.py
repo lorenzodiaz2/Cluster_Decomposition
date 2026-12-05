@@ -70,6 +70,43 @@ def unique_cheapest(options: dict):
     return ranked[0][0]
 
 
+def fixed_moves(fixed: dict, new: dict, costs: dict, tol: float = EPS_DEMAND,
+                check_tol: float = 1e-4) -> tuple[float, float]:
+    """
+    Cambi della domanda fissa non bloccata di un'entità tra la soluzione attuale (fixed: {opzione: quantità}) e quella
+    del modello finale (new: {opzione: quantità}, domanda rilasciata compresa), come I8 nel CPA ma in quantità: la
+    domanda fissa resta sulla sua opzione fin dove new lo permette; il resto, dal costo più basso, prende i posti più
+    economici rimasti. Ritorna (quantità spostata, quantità scesa su un'opzione meno cara) e controlla la regola "la
+    domanda fissa non paga di più" (garantita dai vincoli sulle soglie: se non vale, è un errore). Con quantità continue
+    (MS-CFL) la soluzione di Gurobi rispetta i vincoli a meno della sua tolleranza: scarti fino a check_tol sono residui
+    numerici, non errori.
+    """
+    kept = {o: min(q, new.get(o, 0)) for o, q in fixed.items()}
+    pending = sorted((costs[o], q - kept[o]) for o, q in fixed.items() if q - kept[o] > tol)
+    slots = [[costs[o], q - kept.get(o, 0)] for o, q in new.items() if q - kept.get(o, 0) > tol]
+    slots.sort(key=lambda s: s[0])
+    moved = sum(q for _, q in pending)
+    down = 0.0
+    i = 0
+    for cost, q in pending:
+        while q > tol:
+            if i >= len(slots):
+                if q > check_tol:
+                    raise ValueError("passo di miglioramento: domanda fissa senza posto nella nuova soluzione")
+                break
+            slot_cost, slot_q = slots[i]
+            take = min(q, slot_q)
+            if slot_cost > cost + 1e-9 and take > check_tol:
+                raise ValueError("passo di miglioramento: domanda fissa su un'opzione più cara")
+            if slot_cost < cost:
+                down += take
+            q -= take
+            slots[i][1] -= take
+            if slots[i][1] <= tol:
+                i += 1
+    return moved, down
+
+
 def compute_zone(entities: list[Improvement_Entity],
                  option_resources: Callable[[Improvement_Entity, Hashable], set],
                  activation_cost: Callable[[Hashable], float] | None = None) -> Improvement_Zone:

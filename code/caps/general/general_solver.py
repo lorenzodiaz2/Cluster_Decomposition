@@ -138,8 +138,12 @@ class General_Solver(ABC):
             info["improve_time_to_best"] = hits[0] if hits else 0.0
         if m.SolCount > 0:
             info["improve_bound"] = frozen_cost + m.ObjBound
-            info.update(self._assign_improvement(m, entities, zone))
-            info["improve_obj"] = self._current_cost()
+            # la soluzione del passo si assegna solo se non costa più di quella di partenza: può succedere solo se Gurobi
+            # ha scartato la soluzione di partenza (valori continui appena fuori tolleranza) e si è fermato al time limit
+            # su una peggiore; allora resta la soluzione di partenza (improve_obj = improve_obj_start)
+            if frozen_cost + m.ObjVal <= start_cost + 1e-6 * max(1.0, abs(start_cost)):
+                info.update(self._assign_improvement(m, entities, zone))
+                info["improve_obj"] = self._current_cost()
 
     def improvement_columns(self) -> dict:
         """Colonne dei risultati del passo di miglioramento (IMPROVE_COLUMNS), nello stesso ordine."""

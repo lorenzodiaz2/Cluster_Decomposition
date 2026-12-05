@@ -273,6 +273,21 @@ def block_label_pilot(st: CFL_Instance_Settings) -> str:
     return f"pilota f_r {st.variant} lambda={st.sim_activation_lambda:g} q={st.n_quadrants} offset={st.offset}"
 
 
+def check_references(out_dir: str, settings_list: list[CFL_Instance_Settings], runner: CFL_Runner | None = None) -> None:
+    """Si ferma (SystemExit) se per qualche istanza manca un run di riferimento utilizzabile nella cartella."""
+    runner = runner or CFL_Runner(out_dir, threads=THREADS)
+
+    def usable(instance_id):
+        ref = runner.global_references.get(instance_id)
+        return (ref is not None and not ref.get("error") and not ref.get("global_error")
+                and os.path.isfile(os.path.join(runner.instances_dir, f"{instance_id}.json.gz")))
+    missing = [st.instance_id for st in settings_list if not usable(st.instance_id)]
+    if missing:
+        raise SystemExit(f"{out_dir}: manca un run di riferimento utilizzabile (con il modello completo, senza errori e "
+                         f"con il file d'istanza) per {len(missing)} istanze (per esempio {missing[0]}): finire prima "
+                         f"la campagna di riferimento")
+
+
 def run_scale_batch(out_dir: str, settings_list: list[CFL_Instance_Settings], label_fn, run_global: bool = True,
                     fast_similarity: bool = True, nodefile: bool = True) -> None:
     """
@@ -285,15 +300,7 @@ def run_scale_batch(out_dir: str, settings_list: list[CFL_Instance_Settings], la
     from utils import implementation
     runner = CFL_Runner(out_dir, threads=THREADS)
     if not run_global:
-        def usable(instance_id):
-            ref = runner.global_references.get(instance_id)
-            return (ref is not None and not ref.get("error") and not ref.get("global_error")
-                    and os.path.isfile(os.path.join(runner.instances_dir, f"{instance_id}.json.gz")))
-        missing = [st.instance_id for st in settings_list if not usable(st.instance_id)]
-        if missing:
-            raise SystemExit(f"{out_dir}: manca un run di riferimento utilizzabile (con il modello completo, senza errori e "
-                             f"con il file d'istanza) per {len(missing)} istanze (per esempio {missing[0]}): finire prima "
-                             f"la campagna di riferimento")
+        check_references(out_dir, settings_list, runner)
     implementation.configure(fast_similarity=fast_similarity)
     if nodefile:
         gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
@@ -320,6 +327,33 @@ def run_pilot_fr(variant: str) -> None:
                         fast_similarity=False, nodefile=False)
 
 
+# ----- repair elastico + passo di miglioramento (workflow/specs/repair-improvement.md, Task 3b) -----
+# solo euristica, riusando il modello completo già risolto: SS-CFL sulle 120 istanze della A1 (cartella della campagna A,
+# similarità e parametri di Gurobi come lì), MS-CFL sulle 18 istanze di scale_random (cartella e impostazioni del lotto
+# di scala: similarità veloce e NodefileStart). Il lotto si ferma prima di iniziare se manca un riferimento
+def campaign_repair_improve(variant: str) -> list[CFL_Instance_Settings]:
+    base = campaign_A_base("ss") if variant == "ss" else campaign_scale_random("sd")
+    return [replace(st, repair_mode="elastic", improve=True) for st in base]
+
+
+def block_label_repair_improve(st: CFL_Instance_Settings) -> str:
+    if st.variant == "ss":
+        return f"repair elastico + passo {block_label_A(st)} q={st.n_quadrants} offset={st.offset}"
+    return f"repair elastico + passo {block_label_random(st)}"
+
+
+def repair_improve_folder(variant: str) -> str:
+    return OUT_A["ss"] if variant == "ss" else OUT_SCALE_RANDOM["sd"]
+
+
+def run_repair_improve(variant: str) -> None:
+    if variant == "ss":
+        run_scale_batch(OUT_A["ss"], campaign_repair_improve("ss"), block_label_repair_improve, run_global=False,
+                        fast_similarity=False, nodefile=False)
+    else:
+        run_scale_batch(OUT_SCALE_RANDOM["sd"], campaign_repair_improve("sd"), block_label_repair_improve, run_global=False)
+
+
 def block_label_B(st: CFL_Instance_Settings) -> str:
     # nome della sottofamiglia della campagna B, solo per la stampa a video
     size = "mass q=4" if st.grid_side == 2 * quadrant_side(st.variant) else "mass q=6"
@@ -335,9 +369,10 @@ if __name__ == '__main__':
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description="Campagne CFL")
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B per SS e SD; rilanciando riprende dai run non ancora completati
-    campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr")
+    campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr", "repair_improve")
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
-                        help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr (default: A B)")
+                        help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr, repair_improve "
+                             "(default: A B)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
     invalid = [c for c in args.campaign if c not in campaigns]
@@ -359,6 +394,11 @@ if __name__ == '__main__':
         raise SystemExit(f"Impostare M_STAR per {missing} (dai grafici dello stress test) prima di proseguire.")
 
     # 2) campagne
+    if "repair_improve" in args.campaign:
+        # riferimenti di tutte le varianti controllati prima di iniziare (come nel CPA): un riferimento MS-CFL mancante
+        # non si scopre dopo tutto il lotto SS-CFL
+        for variant in args.variant:
+            check_references(repair_improve_folder(variant), campaign_repair_improve(variant))
     for variant in args.variant:
         for campaign in args.campaign:
             if campaign == "A":
@@ -373,3 +413,5 @@ if __name__ == '__main__':
                 run_scale_random(variant)
             elif campaign == "pilot_fr":
                 run_pilot_fr(variant)
+            elif campaign == "repair_improve":   # SS-CFL: A1; MS-CFL: scale_random
+                run_repair_improve(variant)

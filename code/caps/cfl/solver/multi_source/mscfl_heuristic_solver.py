@@ -21,9 +21,12 @@ class MSCFL_Heuristic_solver(CFL_Heuristic_Solver):
         verbose: bool | None = False,
         scope: set | None = None,
         initial_release: bool = True,
-        repair_mode: str = "global"
+        repair_mode: str = "global",
+        improve: bool = False,
+        cluster_of: dict | None = None
     ):
-        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode)
+        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode,
+                         improve, cluster_of)
 
 
     def _set_variables(self):

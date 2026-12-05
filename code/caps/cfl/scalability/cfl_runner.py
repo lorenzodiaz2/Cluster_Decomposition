@@ -20,7 +20,12 @@ from caps.cfl.solver.multi_source.mscfl_heuristic_solver import MSCFL_Heuristic_
 from caps.cfl.solver.multi_source.mscfl_critical_resources import MSCFL_Critical_Resources
 from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS
+from caps.general.improvement import IMPROVE_COLUMNS
 from utils import implementation
+
+# ultimo repair model (I6 di workflow/specs/repair-improvement.md): prima soluzione e durata della risoluzione; None
+# senza repair e con il repair per componenti
+REPAIR_LAST_COLUMNS = ("repair_last_first_solution_time", "repair_last_resolution_time")
 
 
 # indicatori scalari calcolati dall'environment durante il clustering (quelli per cluster vanno in clusters.csv)
@@ -36,11 +41,11 @@ INDICATORS = [
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
-                 "sim_activation_lambda", "sim_activation_h")
+                 "sim_activation_lambda", "sim_activation_h", "improve")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; sim_activation_*:
-# workflow/specs/similarity-activation.md, Task 1)
-DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear"}
+# workflow/specs/similarity-activation.md, Task 1; improve: workflow/specs/repair-improvement.md, Task 3)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear", "improve": False}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times", "global_time_limit", "global_UB", "global_LB", "global_mip_gap", "global_n_incumbents", "global_error",
@@ -81,6 +86,9 @@ class CFL_Instance_Settings:
     repair_mode: str = "global"
     sim_activation_lambda: float = 0.0   # peso λ del termine cooperativo (costi di attivazione) nella similarità; 0 = similarità attuale
     sim_activation_h: str = "linear"     # forma di h(r) nel termine cooperativo (solo "linear")
+    # passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); solo con repair_mode "global" o
+    # "elastic"; con la soluzione unita già ammissibile si esegue se ci sono facility condivise da più cluster (I4)
+    improve: bool = False
 
     def __post_init__(self):
         if self.variant not in VARIANTS:
@@ -355,9 +363,14 @@ class CFL_Runner:
             row.update(self._clustering_columns(env))
             cluster_rows = self._cluster_rows(run_id, env)
 
-            critical_resources, repair_solver = None, None
+            critical_resources, repair_solver, improve_solver = None, None, None
             if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
                 critical_resources = Critical(env.elements, env.facilities)
+                if settings.improve and settings.repair_mode not in ("global", "elastic"):
+                    raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
+                # cluster di ogni cliente, per le facility condivise R^sh del passo di miglioramento (I3)
+                cluster_of = ({c.id: idx for idx, cluster in enumerate(env.clusters) for c in cluster.elements}
+                              if settings.improve else None)
                 if not critical_resources.is_initially_feasible:
                     if settings.repair_mode == "components":   # workflow/specs/repair-components.md
                         cr = critical_resources
@@ -367,16 +380,23 @@ class CFL_Runner:
                         repair_solver = Component_Repair(cr, lambda entities: Solver(
                             env.G, env.elements, env.facilities, cr, scope={c.id for c in entities}, initial_release=False),
                             after_release=helper._close_empty_facilities)
-                    elif settings.repair_mode == "global":
-                        repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources)
-                    elif settings.repair_mode == "elastic":   # workflow/specs/repair-elastic.md (E8)
-                        repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources, repair_mode="elastic")
+                    elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md (E8)
+                        # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
+                        repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources,
+                                               repair_mode=settings.repair_mode, improve=settings.improve,
+                                               cluster_of=cluster_of)
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
+                elif settings.improve:
+                    # soluzione unita già ammissibile (I4): passo senza repair, che costruisce un modello solo se ci sono
+                    # facility condivise da più cluster (altrimenti la zona è vuota e la soluzione unita resta)
+                    improve_solver = Solver(env.G, env.elements, env.facilities, critical_resources, improve=True,
+                                            cluster_of=cluster_of)
+                    improve_solver.run_improvement()
 
             row["k_extended_by_clusters"] = _changed_k(env, k_before_clusters)
-            row.update(self._heuristic_columns(env, settings.variant, critical_resources, repair_solver))
+            row.update(self._heuristic_columns(env, settings.variant, critical_resources, repair_solver, improve_solver))
             row.update(self._comparison_columns(row, incumbent_rows))
 
         except Exception:
@@ -521,7 +541,9 @@ class CFL_Runner:
 
 
     @staticmethod
-    def _heuristic_columns(env: CFL_Environment, variant: str, critical_resources, repair_solver) -> dict:
+    def _heuristic_columns(env: CFL_Environment, variant: str, critical_resources, repair_solver, improve_solver=None) -> dict:
+        # improve_solver: solver del passo di miglioramento senza repair (soluzione unita ammissibile, I4); con il repair
+        # il passo è nel repair_solver
         cluster_time = sum(sum(hs.model_times) + sum(hs.resolution_times) for hs in env.clusters_solvers)
         cols = {
             "clusters_time": cluster_time,
@@ -547,8 +569,13 @@ class CFL_Runner:
             "repair_wall_time": None,
             # repair elastico (workflow/specs/repair-elastic.md, E9); None con gli altri repair
             **{key: None for key in ELASTIC_COLUMNS},
+            # passo di miglioramento e ultimo repair model (workflow/specs/repair-improvement.md, I6); None con il passo
+            # spento (le colonne dell'ultimo repair model valgono anche senza il passo)
+            **{key: None for key in IMPROVE_COLUMNS},
+            **{key: None for key in REPAIR_LAST_COLUMNS},
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
+        improve_bound = None
 
         if critical_resources is not None:
             cols["merge_feasible"] = critical_resources.is_initially_feasible
@@ -589,6 +616,19 @@ class CFL_Runner:
                     repair_lb = _attr(repair_solver.m, "ObjBound")
                     if repair_lb is not None:
                         cols["heuristic_LB"] = repair_solver.fixed_cost_before + repair_lb
+                    if repair_solver.resolution_times:
+                        cols["repair_last_first_solution_time"] = repair_solver.first_solution_times[-1]
+                        cols["repair_last_resolution_time"] = repair_solver.resolution_times[-1]
+
+            # passo di miglioramento (workflow/specs/repair-improvement.md, I6): colonne e tempo (entità, zona, modello,
+            # risoluzione) nel tempo dell'euristica; improve_ran resta None se il passo non è partito (repair non finito
+            # all'ottimo, I7)
+            step = improve_solver if improve_solver is not None else repair_solver
+            info = step.improvement_columns() if getattr(step, "improve", False) else None
+            if info is not None and info["improve_ran"] is not None:
+                cols.update(info)
+                time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
+                improve_bound = info["improve_bound"]
 
             # costo e controllo calcolati sulla soluzione effettivamente assegnata (aperture + spedizioni)
             check = _check_feasibility(env, variant)
@@ -597,7 +637,9 @@ class CFL_Runner:
             cols["heuristic_feasible"] = check["heuristic_solution_ok"] and repair_ok
             if cols["heuristic_feasible"]:
                 cols["heuristic_UB"] = total_solution_cost(env.elements, env.facilities)
-                if repair_solver is None or isinstance(repair_solver, Component_Repair):
+                if improve_bound is not None:
+                    cols["heuristic_LB"] = improve_bound   # bound dell'ultimo modello risolto, quello del passo (I6)
+                elif repair_solver is None or isinstance(repair_solver, Component_Repair):
                     cols["heuristic_LB"] = cols["heuristic_UB"]   # componenti chiuse tutte risolte all'ottimo
             cols["heuristic_n_open_facilities"] = sum(1 for f in env.facilities if f.is_open)
 

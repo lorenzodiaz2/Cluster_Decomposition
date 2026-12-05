@@ -12,6 +12,7 @@ from caps.cfl.solver.single_source.sscfl_critical_resources import SSCFL_Critica
 
 class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
     INTEGRAL_LOADS = True   # domande intere servite per intero: carichi interi (repair elastico)
+    SINGLE_SOURCE = True    # passo di miglioramento: ogni cliente su una sola facility
 
     def __init__(
         self,
@@ -23,9 +24,12 @@ class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
         verbose: bool | None = False,
         scope: set | None = None,
         initial_release: bool = True,
-        repair_mode: str = "global"
+        repair_mode: str = "global",
+        improve: bool = False,
+        cluster_of: dict | None = None
     ):
-        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode)
+        super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode,
+                         improve, cluster_of)
 
 
 
