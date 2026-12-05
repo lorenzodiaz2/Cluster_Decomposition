@@ -4,6 +4,8 @@ import gurobipy as gp
 from gurobipy import GRB, Model
 from abc import ABC, abstractmethod
 
+from caps.general.improvement import IMPROVE_COLUMNS, compute_zone
+
 
 class Incumbent:
     def __init__(self):
@@ -36,13 +38,15 @@ class General_Solver(ABC):
         self,
         time_limit: int,
         verbose: bool,
-        repair_mode: str = "global"
+        repair_mode: str = "global",
+        improve: bool = False
     ):
         self.m = None
         self.status = None
         self.time_limit = time_limit
         self.model_times = []
         self.resolution_times = []
+        self.first_solution_times = []     # per ogni modello risolto: secondi alla prima soluzione (None se nessuna)
         self.output_flag = 1 if verbose else 0
         self.gap = None
         self.incumbent = Incumbent()
@@ -62,6 +66,14 @@ class General_Solver(ABC):
         self.elastic_released: list[float] = []       # unità (CPA) o quantità di domanda (CFL) rilasciate nel giro
         self.elastic_uncovered: list[int] = []        # risorse con d_r > 0 senza nulla da rilasciare (atteso 0, per E2)
 
+        # passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md): con improve = True, dopo un repair
+        # finito all'ottimo (I7) si risolve un modello in più; il suo modello resta in m_improve, self.m resta il repair
+        # model e self.status il suo stato
+        self.improve = improve
+        self.m_improve = None
+        self.improve_zone = None
+        self.improve_info: dict = {key: None for key in IMPROVE_COLUMNS}
+
 
     def solve(self):
         self._set_model()
@@ -73,6 +85,92 @@ class General_Solver(ABC):
             self._set_model()
             self._optimize_model()
         self._assign_solutions()
+        if self.improve and self.status == "OPTIMAL":
+            self.run_improvement()
+
+
+    # ------------------------------------------------------------------ passo di miglioramento
+
+    def run_improvement(self):
+        """
+        Passo di miglioramento (Capitolo 3 di workflow/specs/repair-elastic-esempio.tex) sulla soluzione attuale, che deve
+        essere ammissibile: domanda bloccata e zona (parte comune), poi il modello finale del problema sulle entità della
+        zona, con la soluzione attuale come prima soluzione (I1) e gli stessi parametri del repair model (I5). Se la zona
+        è vuota non si costruisce nessun modello. Si può chiamare anche senza repair (soluzione unita ammissibile, I4).
+        """
+        info = self.improve_info
+        start = time.perf_counter()     # improve_model_time comprende entità, zona e costruzione del modello
+        entities = self._improvement_entities()
+        zone = compute_zone(entities, self._option_resources, self._activation_cost_function())
+        self.improve_zone = zone                    # per i controlli
+        start_cost = self._current_cost()
+        info.update({"improve_ran": False, "improve_n_shared_resources": len(zone.shared),
+                     "improve_blocked_units": zone.blocked_demand, "improve_zone_entities": len(zone.entities),
+                     "improve_zone_resources": len(zone.resources), "improve_obj_start": start_cost,
+                     "improve_obj": start_cost, "improve_units_moved": 0, "improve_units_down": 0,
+                     "improve_activations_closed": 0, "improve_activations_opened": 0})
+        if not zone.entities:
+            info["improve_model_time"] = time.perf_counter() - start
+            return
+
+        m = gp.Model("improve")
+        m.Params.OutputFlag = self.output_flag
+        frozen_cost = self._set_improvement_model(m, entities, zone)
+        self.m_improve = m
+        info["improve_ran"] = True
+        info["improve_model_time"] = time.perf_counter() - start
+
+        start = time.perf_counter()
+        m.Params.TimeLimit = self.time_limit
+        incumbent = Incumbent()
+        m._start_time = time.perf_counter()
+        m.optimize(partial(add_current_sol, incumbent_obj=incumbent))
+        info["improve_resolution_time"] = time.perf_counter() - start
+        status_map = {GRB.OPTIMAL: "OPTIMAL", GRB.TIME_LIMIT: "TIME_LIMIT", GRB.INFEASIBLE: "INFEASIBLE",
+                      GRB.INTERRUPTED: "INTERRUPTED", GRB.SUBOPTIMAL: "SUBOPTIMAL"}
+        info["improve_status"] = status_map.get(m.Status, str(m.Status))
+        # quando arriva la soluzione migliore (I6): la prima soluzione con il valore finale (Gurobi può segnalare più
+        # soluzioni con lo stesso valore, anche alla fine); la soluzione di partenza può non passare dal callback: allora 0
+        info["improve_time_to_best"] = 0.0
+        if m.SolCount > 0:
+            best = m.ObjVal
+            hits = [t for t, obj in zip(incumbent.times, incumbent.solutions) if abs(obj - best) <= 1e-6 * max(1.0, abs(best))]
+            info["improve_time_to_best"] = hits[0] if hits else 0.0
+        if m.SolCount > 0:
+            info["improve_bound"] = frozen_cost + m.ObjBound
+            info.update(self._assign_improvement(m, entities, zone))
+            info["improve_obj"] = self._current_cost()
+
+    def improvement_columns(self) -> dict:
+        """Colonne dei risultati del passo di miglioramento (IMPROVE_COLUMNS), nello stesso ordine."""
+        return {key: self.improve_info.get(key) for key in IMPROVE_COLUMNS}
+
+    def _improvement_entities(self) -> list:
+        """Le entità del problema come Improvement_Entity (caps/general/improvement.py), soluzione attuale."""
+        raise NotImplementedError
+
+    def _option_resources(self, entity, option) -> set:
+        """R(o): risorse dell'opzione `option` dell'entità (Improvement_Entity)."""
+        raise NotImplementedError
+
+    def _activation_cost_function(self):
+        """f_r come funzione della risorsa; None se il problema non ha costi di attivazione (R^sh vuoto)."""
+        return None
+
+    def _current_cost(self) -> float:
+        """Costo della soluzione attualmente assegnata alle unità."""
+        raise NotImplementedError
+
+    def _set_improvement_model(self, m, entities, zone) -> float:
+        """
+        Variabili, vincoli, obiettivo e soluzione di partenza del modello finale nel modello m (eq. zone:obj-zone:dom).
+        Ritorna il costo della parte ferma (costante fuori dall'obiettivo), per riportare il bound al costo totale.
+        """
+        raise NotImplementedError
+
+    def _assign_improvement(self, m, entities, zone) -> dict:
+        """Riassegna la soluzione del modello finale alle unità; ritorna le colonne dei cambi (unità mosse, scese, attivazioni)."""
+        raise NotImplementedError
 
 
     def _set_model(self):
@@ -92,9 +190,13 @@ class General_Solver(ABC):
         start = time.perf_counter()
         self.m.Params.TimeLimit = self.time_limit
         callback = partial(add_current_sol, incumbent_obj=self.incumbent)
+        n_before = len(self.incumbent.times)
         self.m._start_time = time.perf_counter()
         self.m.optimize(callback)
         self.resolution_times.append(time.perf_counter() - start)
+        # prima soluzione di questo modello (I6 di workflow/specs/repair-improvement.md: colonne repair_last_*); None se
+        # non ne ha trovate
+        self.first_solution_times.append(self.incumbent.times[n_before] if len(self.incumbent.times) > n_before else None)
 
         status_map = {
             GRB.OPTIMAL: "OPTIMAL",

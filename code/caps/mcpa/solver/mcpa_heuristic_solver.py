@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 import gurobipy as gp
 from gurobipy import GRB
 import networkx as nx
@@ -7,6 +7,7 @@ from caps.mcpa.elements.agent import Agent
 from caps.mcpa.elements.pair import OD_Pair
 from caps.mcpa.elements.path import Path
 from caps.general.general_solver import General_Solver
+from caps.general.improvement import Improvement_Entity
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 
 
@@ -22,9 +23,13 @@ class MCPA_Heuristic_Solver(General_Solver):
         verbose : bool | None = False,
         scope: set | None = None,
         initial_release: bool = True,
-        repair_mode: str = "global"
+        repair_mode: str = "global",
+        improve: bool = False
     ):
-        super().__init__(time_limit, verbose, repair_mode)
+        # improve: passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); serve il repair
+        if improve and critical_resources is None:
+            raise ValueError("il passo di miglioramento richiede le risorse critiche del repair")
+        super().__init__(time_limit, verbose, repair_mode, improve)
         # repair per componenti (caps/general/component_repair.py): scope = coppie OD della componente, il modello contiene
         # solo quelle; initial_release = False perché il rilascio lo gestisce il repair per componenti. Con i valori di
         # default è il repair di sempre
@@ -108,8 +113,13 @@ class MCPA_Heuristic_Solver(General_Solver):
 
 
     def _repair_od_pairs(self):
-        """Coppie OD del modello di riparazione: tutte quelle con agenti rilasciati, o solo quelle della componente."""
-        ods = self.critical_resources.critical_od_pairs
+        """
+        Coppie OD del modello di riparazione: tutte quelle con agenti rilasciati, o solo quelle della componente.
+        Ordinate per id: critical_od_pairs è un insieme di oggetti senza hash proprio, con un ordine che cambia tra un
+        processo e l'altro, e l'ordine del modello decide quale ottimo sceglie Gurobi (I9 di
+        workflow/specs/repair-improvement.md, correzione approvata dal leader il 05/12/2026).
+        """
+        ods = sorted(self.critical_resources.critical_od_pairs, key=lambda od: od.id)
         return ods if self.scope is None else [od for od in ods if od in self.scope]
 
 
@@ -156,3 +166,146 @@ class MCPA_Heuristic_Solver(General_Solver):
                         a.path = Path(list(p.visits))
                         a.delay = delay
                     del not_assigned_agents[od_pair.id][:n_agents]
+
+
+    # ------------------------------------------------------------------ passo di miglioramento
+    # workflow/specs/repair-improvement.md. Entità = coppia OD, opzione = cammino candidato (tupla delle visite), unità =
+    # agente, costo = ritardo, risorse = coppie (nodo, tempo) del cammino; nessun costo di attivazione (R^sh vuoto).
+
+    def _improvement_entities(self) -> list:
+        released = self.critical_resources.released_units
+        entities = []
+        for od in sorted(self.od_pairs, key=lambda od: od.id):
+            sp = self.SP[od.src, od.dst]
+            options = {}
+            for p in od.all_paths:
+                visits = tuple(p.visits)
+                if visits not in options:
+                    options[visits] = len(visits) - sp
+            fixed = Counter(tuple(a.path.visits) for a in od.agents if a not in released)
+            for visits in fixed:
+                # un cammino attuale fuori dai candidati (non dovrebbe succedere) resta un'opzione: la soluzione attuale
+                # deve essere ammissibile per il modello
+                options.setdefault(visits, len(visits) - sp)
+            entities.append(Improvement_Entity(key=od.id, options=options, fixed=dict(fixed),
+                                               released=sum(1 for a in od.agents if a in released)))
+        return entities
+
+    def _option_resources(self, entity, option) -> set:
+        return {(v, t) for t, v in enumerate(option)}
+
+    def _current_cost(self) -> float:
+        return sum(a.delay for a in self.A)
+
+    def _set_improvement_model(self, m, entities, zone) -> float:
+        """
+        Modello finale del CPA (eq. zone:obj-zone:dom): variabili intere x_{e,o} = agenti della coppia OD e sul cammino o,
+        per le coppie della zona e i loro cammini utilizzabili; parte ferma = agenti delle coppie fuori dalla zona e
+        agenti bloccati, come carico fisso. Soluzione di partenza: quella attuale (I1).
+        """
+        released = self.critical_resources.released_units
+        capacity = lambda v: self.G.nodes[v]["capacity"]
+        in_zone = set(zone.entities)
+        by_key = {e.key: e for e in entities}
+
+        frozen_load = Counter()
+        frozen_cost = 0
+        self._imp_agents = {}                       # id coppia OD -> agenti nel modello, ordinati per id (I9)
+        for od in sorted(self.od_pairs, key=lambda od: od.id):
+            blocked = zone.blocked.get(od.id)
+            model_agents = []
+            for a in sorted(od.agents, key=lambda a: a.id):
+                visits = tuple(a.path.visits)
+                frozen = (od.id not in in_zone
+                          or (a not in released and blocked is not None and visits == blocked[0]))
+                if frozen:
+                    if a in released:
+                        raise RuntimeError(f"agente rilasciato {a.id} fuori dalla zona del passo di miglioramento")
+                    frozen_cost += a.delay
+                    for t, v in enumerate(visits):
+                        frozen_load[v, t] += 1
+                else:
+                    model_agents.append(a)
+            if od.id in in_zone:
+                self._imp_agents[od.id] = model_agents
+
+        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0)
+        self._imp_vars = {}                         # id coppia OD -> [(cammino, ritardo, variabile)]
+        users = defaultdict(list)                   # (nodo, tempo) -> variabili che lo usano
+        for key in zone.entities:
+            e = by_key[key]
+            current = Counter(tuple(a.path.visits) for a in self._imp_agents[key])
+            opts = []
+            for visits in zone.usable[key]:
+                res = self._option_resources(e, visits)
+                if current[visits] == 0 and any(rho(r) <= 0 for r in res):
+                    continue                        # passa da una risorsa senza capacità libera: inutilizzabile
+                x = m.addVar(vtype=GRB.INTEGER, lb=0)
+                x.Start = current[visits]
+                opts.append((visits, e.options[visits], x))
+                for r in res:
+                    users[r].append(x)
+            self._imp_vars[key] = opts
+            missing = set(current) - {o for o, _, _ in opts}
+            if missing:
+                raise RuntimeError(f"coppia OD {key}: cammini attuali fuori dalle opzioni utilizzabili")
+
+            m.addConstr(gp.quicksum(x for _, _, x in opts) == len(self._imp_agents[key]))
+            for c, need in zone.thresholds[key]:
+                m.addConstr(gp.quicksum(x for _, cost, x in opts if cost <= c) >= need)
+        for r in sorted(users):
+            m.addConstr(gp.quicksum(users[r]) <= rho(r))
+        m.setObjective(gp.quicksum(cost * x for opts in self._imp_vars.values() for _, cost, x in opts), GRB.MINIMIZE)
+        return frozen_cost
+
+    def _assign_improvement(self, m, entities, zone) -> dict:
+        """
+        Riassegnazione (I8): per ogni coppia OD il modello dice quanti agenti vanno su ogni cammino. Gli agenti fissi
+        restano sul loro cammino se ha ancora posti; gli altri fissi, ordinati per ritardo attuale, prendono in ordine i
+        posti più economici rimasti (il vincolo "non pagare di più" garantisce che nessuno paga di più); i rilasciati
+        restano dove sono se c'è posto, altrimenti prendono i posti che restano.
+        """
+        released = self.critical_resources.released_units
+        moved = down = 0
+        for key, opts in self._imp_vars.items():
+            order = {o: i for i, (o, _, _) in enumerate(opts)}
+            cost = {o: c for o, c, _ in opts}
+            slots = Counter({o: round(x.X) for o, _, x in opts if round(x.X) > 0})
+            agents = self._imp_agents[key]
+            if sum(slots.values()) != len(agents):
+                raise RuntimeError(f"coppia OD {key}: {sum(slots.values())} posti per {len(agents)} agenti")
+            fixed = [a for a in agents if a not in released]
+            rel = [a for a in agents if a in released]
+
+            def take(a, visits):
+                a.path = Path(list(visits))
+                a.delay = cost[visits]
+
+            pending = []
+            for a in fixed:
+                visits = tuple(a.path.visits)
+                if slots[visits] > 0:
+                    slots[visits] -= 1
+                else:
+                    pending.append(a)
+            free = sorted((o for o, n in slots.items() for _ in range(n)), key=lambda o: (cost[o], order[o]))
+            for a in sorted(pending, key=lambda a: (a.delay, a.id)):
+                visits = free.pop(0)
+                if cost[visits] > a.delay:
+                    raise RuntimeError(f"agente fisso {a.id}: ritardo {a.delay} -> {cost[visits]} (regola violata)")
+                down += cost[visits] < a.delay
+                moved += 1
+                take(a, visits)
+            slots = Counter(free)
+            pending = []
+            for a in rel:
+                visits = tuple(a.path.visits)
+                if slots[visits] > 0:
+                    slots[visits] -= 1
+                else:
+                    pending.append(a)
+            free = sorted((o for o, n in slots.items() for _ in range(n)), key=lambda o: (cost[o], order[o]))
+            for a, visits in zip(pending, free):
+                take(a, visits)
+        return {"improve_units_moved": moved, "improve_units_down": down,
+                "improve_activations_closed": 0, "improve_activations_opened": 0}

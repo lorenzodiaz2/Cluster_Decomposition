@@ -119,6 +119,10 @@ def compare_folder(folder: str, other: str = "components") -> list[dict]:
 
     by_instance = {}
     for r in rows:
+        if r.get("improve", False):
+            # repair con il passo di miglioramento (workflow/specs/repair-improvement.md): stesso repair_mode dei run
+            # senza passo, ma è un altro metodo; fuori da questo confronto (le righe vecchie non hanno il campo)
+            continue
         by_instance.setdefault((r["instance_id"], method_key(r)), {})[r.get("repair_mode", "global")] = r
     out = []
     for (iid, _), pair in sorted(by_instance.items()):

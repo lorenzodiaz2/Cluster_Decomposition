@@ -17,7 +17,12 @@ from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 from caps.mcpa.solver.mcpa_heuristic_solver import MCPA_Heuristic_Solver
 from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS
+from caps.general.improvement import IMPROVE_COLUMNS
 from utils import implementation
+
+# ultimo repair model (I6 di workflow/specs/repair-improvement.md): prima soluzione e durata della risoluzione; None
+# senza repair e con il repair per componenti
+REPAIR_LAST_COLUMNS = ("repair_last_first_solution_time", "repair_last_resolution_time")
 
 
 # indicatori scalari calcolati dall'environment durante il clustering (quelli per cluster vanno in clusters.csv)
@@ -32,10 +37,12 @@ INDICATORS = [
 ]
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
-METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode")
+METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
+                 "improve")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
-# dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2)
-DEFAULT_ONLY_FIELDS = {"repair_mode": "global"}
+# dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; improve:
+# workflow/specs/repair-improvement.md, Task 3)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "improve": False}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times",
@@ -65,6 +72,8 @@ class MCPA_Instance_Settings:
     family_params: dict = field(default_factory=dict)   # parametri specifici della famiglia (L_min, L_max, n_hotspots, sigma, noise, obstacles, ...)
     # "global" (repair attuale), "components" (caps/general/component_repair.py) o "elastic" (workflow/specs/repair-elastic.md)
     repair_mode: str = "global"
+    # passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); solo con repair_mode "global" o "elastic"
+    improve: bool = False
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -320,21 +329,29 @@ class MCPA_Runner:
                 # option_weighting: pesi π delle opzioni dello score del repair elastico, come nella similarità (con gli
                 # altri repair non viene usato)
                 critical_resources = MCPA_Critical_Resources(env.G, env.elements, option_weighting=env.sim_method)
+                if settings.improve and settings.repair_mode not in ("global", "elastic"):
+                    raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
                 if not critical_resources.is_initially_feasible:
                     if settings.repair_mode == "components":   # workflow/specs/repair-components.md
                         cr = critical_resources
                         repair_solver = Component_Repair(cr, lambda entities: MCPA_Heuristic_Solver(
                             env.G, env.elements, cr, scope=entities, initial_release=False))
-                    elif settings.repair_mode == "global":
-                        repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources)
-                    elif settings.repair_mode == "elastic":   # workflow/specs/repair-elastic.md
-                        repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources, repair_mode="elastic")
+                    elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md
+                        # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
+                        repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources,
+                                                              repair_mode=settings.repair_mode, improve=settings.improve)
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
+                # soluzione unita già ammissibile: niente passo nel CPA (I4: senza costi di attivazione la zona è vuota,
+                # e la soluzione unita è già ottima)
 
             row["T_extended_by_clusters"] = _changed_horizons(env, T_before_clusters)
             row.update(self._heuristic_columns(env, critical_resources, repair_solver))
+            if settings.improve and critical_resources is not None and critical_resources.is_initially_feasible:
+                # soluzione unita già ammissibile: nel CPA il passo non costruisce nessun modello (I4, R^sh vuoto);
+                # improve_ran = False come nel CFL quando la zona è vuota
+                row["improve_ran"] = False
             row.update(self._comparison_columns(row, incumbent_rows))
 
         except Exception:
@@ -509,6 +526,10 @@ class MCPA_Runner:
             "repair_wall_time": None,
             # repair elastico (workflow/specs/repair-elastic.md, E9); None con gli altri repair
             **{key: None for key in ELASTIC_COLUMNS},
+            # passo di miglioramento e ultimo repair model (workflow/specs/repair-improvement.md, I6); None con il passo
+            # spento (le colonne dell'ultimo repair model valgono anche senza il passo)
+            **{key: None for key in IMPROVE_COLUMNS},
+            **{key: None for key in REPAIR_LAST_COLUMNS},
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
 
@@ -556,7 +577,21 @@ class MCPA_Runner:
                                                else critical_resources.current_tol)
                     cols["released_agents"] = len(critical_resources.released_units)
                     repair_ub, repair_lb = _attr(repair_solver.m, "ObjVal"), _attr(repair_solver.m, "ObjBound")
-                if repair_ub is not None:
+                    if repair_solver.resolution_times:
+                        cols["repair_last_first_solution_time"] = repair_solver.first_solution_times[-1]
+                        cols["repair_last_resolution_time"] = repair_solver.resolution_times[-1]
+                # passo di miglioramento (workflow/specs/repair-improvement.md, I6): colonne e tempo (entità, zona,
+                # modello, risoluzione) nel tempo dell'euristica; improve_ran resta None se il passo non è partito
+                # (repair non finito all'ottimo, I7)
+                info = repair_solver.improvement_columns() if getattr(repair_solver, "improve", False) else None
+                if info is not None:
+                    cols.update(info)
+                    time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
+                if repair_ub is not None and info is not None and info["improve_bound"] is not None:
+                    # gli agenti fissi possono essersi mossi: costo della soluzione finale, bound del modello del passo
+                    cols["heuristic_UB"] = float(sum(a.delay for a in env.agents))
+                    cols["heuristic_LB"] = info["improve_bound"]
+                elif repair_ub is not None:
                     removed = set(critical_resources.released_units)
                     fixed_delay = sum(a.delay for a in env.agents if a not in removed)
                     cols["heuristic_UB"] = fixed_delay + repair_ub

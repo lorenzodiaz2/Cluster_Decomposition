@@ -175,6 +175,9 @@ def main():
     parser.add_argument("--repair-mode", default="global",
                         help="repair da analizzare: global (attuale, default), components o all; le righe senza il campo "
                              "sono del repair attuale")
+    parser.add_argument("--improve", default="false", choices=("false", "true", "all"),
+                        help="passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md): false (senza, "
+                             "default), true (con) o all; le righe senza il campo sono senza passo")
     parser.add_argument("--sim-lambda", default="0",
                         help="peso λ del termine cooperativo nella similarità (CFL, workflow/specs/similarity-activation.md): "
                              "0 (similarità attuale, default), un altro valore o all; le righe senza il campo hanno λ = 0")
@@ -193,6 +196,8 @@ def main():
         if args.sim_weighting and r.get("sim_weighting") != args.sim_weighting:
             continue
         if args.repair_mode != "all" and r.get("repair_mode", "global") != args.repair_mode:
+            continue
+        if args.improve != "all" and bool(r.get("improve", False)) != (args.improve == "true"):
             continue
         if args.sim_lambda != "all" and float(r.get("sim_activation_lambda", 0.0)) != float(args.sim_lambda):
             continue
