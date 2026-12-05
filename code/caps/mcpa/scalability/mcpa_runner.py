@@ -38,11 +38,11 @@ INDICATORS = [
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
-                 "improve")
+                 "improve", "repair_objective")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; improve:
-# workflow/specs/repair-improvement.md, Task 3)
-DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "improve": False}
+# workflow/specs/repair-improvement.md, Task 3; repair_objective: stessa spec, Task 7)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "improve": False, "repair_objective": True}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times",
@@ -74,6 +74,8 @@ class MCPA_Instance_Settings:
     repair_mode: str = "global"
     # passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); solo con repair_mode "global" o "elastic"
     improve: bool = False
+    # metodo finale, solo con il passo (I11 della stessa spec): repair model senza obiettivo
+    repair_objective: bool = True
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -331,6 +333,8 @@ class MCPA_Runner:
                 critical_resources = MCPA_Critical_Resources(env.G, env.elements, option_weighting=env.sim_method)
                 if settings.improve and settings.repair_mode not in ("global", "elastic"):
                     raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
+                if not settings.improve and not settings.repair_objective:
+                    raise ValueError("repair_objective vale solo con il passo di miglioramento")
                 if not critical_resources.is_initially_feasible:
                     if settings.repair_mode == "components":   # workflow/specs/repair-components.md
                         cr = critical_resources
@@ -339,7 +343,8 @@ class MCPA_Runner:
                     elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md
                         # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
                         repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources,
-                                                              repair_mode=settings.repair_mode, improve=settings.improve)
+                                                              repair_mode=settings.repair_mode, improve=settings.improve,
+                                                              repair_objective=settings.repair_objective)
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
@@ -587,10 +592,15 @@ class MCPA_Runner:
                 if info is not None:
                     cols.update(info)
                     time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
-                if repair_ub is not None and info is not None and info["improve_bound"] is not None:
+                if repair_ub is not None and info is not None and info["improve_ran"]:
                     # gli agenti fissi possono essersi mossi: costo della soluzione finale, bound del modello del passo
+                    # (None se il passo si ferma al time limit prima del primo bound)
                     cols["heuristic_UB"] = float(sum(a.delay for a in env.agents))
                     cols["heuristic_LB"] = info["improve_bound"]
+                elif repair_ub is not None and not getattr(repair_solver, "repair_objective", True):
+                    # repair senza obiettivo (I11) e passo non eseguito: l'obiettivo del repair è nullo, quindi costo
+                    # della soluzione assegnata e nessun bound
+                    cols["heuristic_UB"] = float(sum(a.delay for a in env.agents))
                 elif repair_ub is not None:
                     removed = set(critical_resources.released_units)
                     fixed_delay = sum(a.delay for a in env.agents if a not in removed)

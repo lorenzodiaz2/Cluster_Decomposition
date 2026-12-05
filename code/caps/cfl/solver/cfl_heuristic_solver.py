@@ -43,9 +43,11 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         initial_release: bool = True,
         repair_mode: str = "global",
         improve: bool = False,
-        cluster_of: dict | None = None
+        cluster_of: dict | None = None,
+        repair_objective: bool = True
     ):
-        super().__init__(time_limit, verbose, repair_mode, improve)
+        # repair_objective: metodo finale (I11 di workflow/specs/repair-improvement.md), vedi General_Solver
+        super().__init__(time_limit, verbose, repair_mode, improve, repair_objective)
         # passo di miglioramento (workflow/specs/repair-improvement.md): serve la parte fissa di tutti i clienti, quindi
         # risorse critiche e repair su tutti i clienti (non per componenti); cluster_of = {id cliente: indice del
         # cluster}, per le facility condivise R^sh (I3)
@@ -111,6 +113,10 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         for f in self.facilities:
             if f.is_open and sum(f.shipment_by_client.values()) <= 1e-6:
                 f.is_open = False
+
+    def _deactivate_unused(self):
+        # repair senza obiettivo (I11): le facility aperte dal repair e rimaste senza spedizioni si chiudono
+        self._close_empty_facilities()
 
     def _is_repair_candidate(self, client: Client, fid: int) -> bool:
         # facility utilizzabile nella repair: basta capacità residua positiva (domanda divisibile); il single source lo ridefinisce

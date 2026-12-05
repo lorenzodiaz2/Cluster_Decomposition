@@ -41,11 +41,13 @@ INDICATORS = [
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
-                 "sim_activation_lambda", "sim_activation_h", "improve")
+                 "sim_activation_lambda", "sim_activation_h", "improve", "repair_objective")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; sim_activation_*:
-# workflow/specs/similarity-activation.md, Task 1; improve: workflow/specs/repair-improvement.md, Task 3)
-DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear", "improve": False}
+# workflow/specs/similarity-activation.md, Task 1; improve: workflow/specs/repair-improvement.md, Task 3;
+# repair_objective: stessa spec, Task 7)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear", "improve": False,
+                       "repair_objective": True}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times", "global_time_limit", "global_UB", "global_LB", "global_mip_gap", "global_n_incumbents", "global_error",
@@ -89,6 +91,8 @@ class CFL_Instance_Settings:
     # passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); solo con repair_mode "global" o
     # "elastic"; con la soluzione unita già ammissibile si esegue se ci sono facility condivise da più cluster (I4)
     improve: bool = False
+    # metodo finale, solo con il passo (I11 della stessa spec): repair model senza obiettivo
+    repair_objective: bool = True
 
     def __post_init__(self):
         if self.variant not in VARIANTS:
@@ -368,6 +372,8 @@ class CFL_Runner:
                 critical_resources = Critical(env.elements, env.facilities)
                 if settings.improve and settings.repair_mode not in ("global", "elastic"):
                     raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
+                if not settings.improve and not settings.repair_objective:
+                    raise ValueError("repair_objective vale solo con il passo di miglioramento")
                 # cluster di ogni cliente, per le facility condivise R^sh del passo di miglioramento (I3)
                 cluster_of = ({c.id: idx for idx, cluster in enumerate(env.clusters) for c in cluster.elements}
                               if settings.improve else None)
@@ -384,7 +390,7 @@ class CFL_Runner:
                         # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
                         repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources,
                                                repair_mode=settings.repair_mode, improve=settings.improve,
-                                               cluster_of=cluster_of)
+                                               cluster_of=cluster_of, repair_objective=settings.repair_objective)
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
@@ -575,7 +581,7 @@ class CFL_Runner:
             **{key: None for key in REPAIR_LAST_COLUMNS},
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
-        improve_bound = None
+        improve_bound, improve_solved = None, False
 
         if critical_resources is not None:
             cols["merge_feasible"] = critical_resources.is_initially_feasible
@@ -614,7 +620,8 @@ class CFL_Runner:
                     cols["released_clients"] = len(critical_resources.released_units)
                     cols["released_quantity"] = sum(critical_resources.removed_units_by_client.values())
                     repair_lb = _attr(repair_solver.m, "ObjBound")
-                    if repair_lb is not None:
+                    # repair senza obiettivo (I11): il suo bound non dice nulla, il bound viene solo dal passo
+                    if repair_lb is not None and repair_solver.repair_objective:
                         cols["heuristic_LB"] = repair_solver.fixed_cost_before + repair_lb
                     if repair_solver.resolution_times:
                         cols["repair_last_first_solution_time"] = repair_solver.first_solution_times[-1]
@@ -629,6 +636,7 @@ class CFL_Runner:
                 cols.update(info)
                 time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
                 improve_bound = info["improve_bound"]
+                improve_solved = bool(info["improve_ran"])
 
             # costo e controllo calcolati sulla soluzione effettivamente assegnata (aperture + spedizioni)
             check = _check_feasibility(env, variant)
@@ -637,8 +645,10 @@ class CFL_Runner:
             cols["heuristic_feasible"] = check["heuristic_solution_ok"] and repair_ok
             if cols["heuristic_feasible"]:
                 cols["heuristic_UB"] = total_solution_cost(env.elements, env.facilities)
-                if improve_bound is not None:
-                    cols["heuristic_LB"] = improve_bound   # bound dell'ultimo modello risolto, quello del passo (I6)
+                if improve_solved:
+                    # bound dell'ultimo modello risolto, quello del passo (I6); None se il passo si ferma al time limit
+                    # prima del primo bound
+                    cols["heuristic_LB"] = improve_bound
                 elif repair_solver is None or isinstance(repair_solver, Component_Repair):
                     cols["heuristic_LB"] = cols["heuristic_UB"]   # componenti chiuse tutte risolte all'ottimo
             cols["heuristic_n_open_facilities"] = sum(1 for f in env.facilities if f.is_open)

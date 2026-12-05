@@ -1,3 +1,4 @@
+import math
 import time
 from functools import partial
 import gurobipy as gp
@@ -39,7 +40,8 @@ class General_Solver(ABC):
         time_limit: int,
         verbose: bool,
         repair_mode: str = "global",
-        improve: bool = False
+        improve: bool = False,
+        repair_objective: bool = True
     ):
         self.m = None
         self.status = None
@@ -74,6 +76,13 @@ class General_Solver(ABC):
         self.improve_zone = None
         self.improve_info: dict = {key: None for key in IMPROVE_COLUMNS}
 
+        # metodo finale (I11 di workflow/specs/repair-improvement.md), solo con il passo: con repair_objective = False i
+        # repair model hanno obiettivo nullo, il loro compito è solo dimostrare che esiste una soluzione ammissibile con i
+        # rilasci fatti (Gurobi si ferma alla prima); il modello elastico non cambia
+        if not improve and not repair_objective:
+            raise ValueError("il repair senza obiettivo vale solo con il passo di miglioramento")
+        self.repair_objective = repair_objective
+
 
     def solve(self):
         self._set_model()
@@ -85,6 +94,11 @@ class General_Solver(ABC):
             self._set_model()
             self._optimize_model()
         self._assign_solutions()
+        if not self.repair_objective and self.status == "OPTIMAL":
+            # I11: senza obiettivo il repair può attivare risorse che restano senza carico (nel CFL aprire una facility non
+            # costa nulla): si disattivano, senza perdere l'ammissibilità e senza aumentare il costo (revisione del
+            # code-reviewer del 05/12/2026)
+            self._deactivate_unused()
         if self.improve and self.status == "OPTIMAL":
             self.run_improvement()
 
@@ -137,7 +151,9 @@ class General_Solver(ABC):
             hits = [t for t, obj in zip(incumbent.times, incumbent.solutions) if abs(obj - best) <= 1e-6 * max(1.0, abs(best))]
             info["improve_time_to_best"] = hits[0] if hits else 0.0
         if m.SolCount > 0:
-            info["improve_bound"] = frozen_cost + m.ObjBound
+            # bound non finito (passo fermato dal time limit prima del primo bound): nessun bound
+            if math.isfinite(m.ObjBound):
+                info["improve_bound"] = frozen_cost + m.ObjBound
             # la soluzione del passo si assegna solo se non costa più di quella di partenza: può succedere solo se Gurobi
             # ha scartato la soluzione di partenza (valori continui appena fuori tolleranza) e si è fermato al time limit
             # su una peggiore; allora resta la soluzione di partenza (improve_obj = improve_obj_start)
@@ -186,6 +202,9 @@ class General_Solver(ABC):
         self._set_variables()
         self._set_constraints()
         self._set_objective()
+        if not self.repair_objective:
+            # I11: obiettivo nullo. _set_objective resta chiamato perché nel CFL prepara anche i costi delle coppie
+            self.m.setObjective(gp.LinExpr(), GRB.MINIMIZE)
 
         self.model_times.append(time.perf_counter() - start)
 
@@ -297,6 +316,10 @@ class General_Solver(ABC):
         carico riassegnato, ρ_r)} per ogni vincolo di capacità, taus = lista delle variabili τ_r.
         """
         raise NotImplementedError
+
+    def _deactivate_unused(self):
+        """Disattiva le risorse attive senza carico dopo un repair senza obiettivo (I11); niente senza costi di attivazione."""
+        pass
 
     def _after_elastic_release(self):
         """Operazioni dopo i rilasci di un giro elastico (CFL: chiusura delle facility rimaste vuote)."""

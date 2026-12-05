@@ -39,7 +39,7 @@ def method_key(r: dict) -> tuple:
     # stesso metodo a parte λ: similarità, pesi, partizione, repair (passo di miglioramento compreso), M, k
     return (r.get("sim_weighting"), r.get("sim_beta"), r.get("resource_weights"), r.get("partitioner"),
             r.get("repair_mode", "global"), r.get("max_cluster_size"), r.get("k"), r.get("sim_activation_h", "linear"),
-            r.get("improve", False))
+            r.get("improve", False), r.get("repair_objective", True))
 
 
 def collect(folder: str) -> tuple[dict, dict, list[str]]:

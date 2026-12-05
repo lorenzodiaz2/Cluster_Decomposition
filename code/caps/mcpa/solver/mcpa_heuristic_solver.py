@@ -24,12 +24,14 @@ class MCPA_Heuristic_Solver(General_Solver):
         scope: set | None = None,
         initial_release: bool = True,
         repair_mode: str = "global",
-        improve: bool = False
+        improve: bool = False,
+        repair_objective: bool = True
     ):
-        # improve: passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); serve il repair
+        # improve: passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); serve il repair.
+        # repair_objective: metodo finale (I11 della stessa spec), vedi General_Solver
         if improve and critical_resources is None:
             raise ValueError("il passo di miglioramento richiede le risorse critiche del repair")
-        super().__init__(time_limit, verbose, repair_mode, improve)
+        super().__init__(time_limit, verbose, repair_mode, improve, repair_objective)
         # repair per componenti (caps/general/component_repair.py): scope = coppie OD della componente, il modello contiene
         # solo quelle; initial_release = False perché il rilascio lo gestisce il repair per componenti. Con i valori di
         # default è il repair di sempre

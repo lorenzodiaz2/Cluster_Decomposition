@@ -1,8 +1,13 @@
 """
 Confronto tra il repair attuale (repair_mode = "global") e un repair alternativo istanza per istanza: il repair per
 componenti ("components", Task 4 di workflow/specs/repair-components.md, di default) o il repair elastico ("elastic",
-Task 4 di workflow/specs/repair-elastic.md, con --other elastic). Con il repair elastico si riportano anche le misure
-per giro: repair model e modelli elastici risolti, tempo dei modelli elastici, Σ τ del primo giro.
+Task 4 di workflow/specs/repair-elastic.md, con --other elastic) o il repair elastico con il passo di miglioramento
+("improve", Task 5 di workflow/specs/repair-improvement.md, con --other improve) o il metodo finale (repair elastico
+senza obiettivo + passo, "final", Task 7 della stessa spec, con --other final). Con il repair elastico si riportano
+anche le misure per giro: repair model e modelli elastici risolti, tempo dei modelli elastici, Σ τ del primo giro. Con il
+passo le misure di I6: guadagno del passo rispetto al repair elastico da solo (costo prima e dopo il passo), zona,
+modello del passo, unità scese, attivazioni chiuse; nel CFL i run senza repair (soluzione unita ammissibile, passo
+senza repair, I4) si riportano anche separati da quelli con repair.
 
 Per ogni istanza con entrambi i run (stesso metodo a parte il repair):
   - agenti (o clienti) rilasciati, ammissibilità, tempo del repair e dell'euristica (t^H);
@@ -25,6 +30,8 @@ dipende da t^H) si riporta anche senza le istanze interessate. Con più righe pe
 Uso (da code/):
     python analysis/repair_compare.py results/mcpa/scale_random results/mcpa/scale_test
     python analysis/repair_compare.py results/mcpa/scale_random results/mcpa/campaign_A --other elastic
+    python analysis/repair_compare.py results/mcpa/scale_random results/mcpa/campaign_A --other improve
+    python analysis/repair_compare.py results/mcpa/scale_random results/mcpa/campaign_A --other final
     python analysis/repair_compare.py <cartella> ... --csv <file.csv>
 Su Windows lanciare con PYTHONIOENCODING=utf-8.
 """
@@ -38,8 +45,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scale_test import (load_runs, load_incumbents, load_infeasible_times, infeasible_shift, heuristic_ok,   # noqa: E402
                         primal_gap, GOOD, DEFAULT_TIME_LIMIT)
 
-OTHERS = ("components", "elastic")       # repair alternativi confrontati con quello attuale ("global")
-LABEL = {"global": "attuale", "components": "componenti", "elastic": "elastico"}
+OTHERS = ("components", "elastic", "improve", "final")   # repair alternativi confrontati con quello attuale ("global")
+LABEL = {"global": "attuale", "components": "componenti", "elastic": "elastico", "improve": "elastico + passo",
+         "final": "metodo finale"}
+WITH_STEP = ("improve", "final")   # metodi con il passo di miglioramento
 # parità su un criterio: differenza di al più il 5% dei run del gruppo, almeno 1 run (1 su 18 in scale_random, 6 su 120
 # nella A1; decisione del leader del 01/12/2026, prima dei dati della A1)
 TIE_SHARE = 0.05
@@ -60,6 +69,20 @@ def interval(r: dict):
     if r.get("global_reference") == r["id"]:
         dur += r.get("global_time") or 0.0
     return start, start + timedelta(seconds=dur)
+
+
+def run_method(r: dict):
+    """
+    Repair del run: repair_mode, oppure "improve" per il repair elastico con il passo di miglioramento, "final" per il
+    metodo finale (lo stesso con il repair senza obiettivo, I11); None per le altre combinazioni con il passo (per
+    esempio repair attuale + passo), che non entrano in nessun confronto. Le righe vecchie non hanno il campo
+    repair_objective: vale il default.
+    """
+    if r.get("improve", False):
+        if r.get("repair_mode") != "elastic":
+            return None
+        return "improve" if r.get("repair_objective", True) else "final"
+    return r.get("repair_mode", "global")
 
 
 def released(r: dict):
@@ -119,11 +142,12 @@ def compare_folder(folder: str, other: str = "components") -> list[dict]:
 
     by_instance = {}
     for r in rows:
-        if r.get("improve", False):
-            # repair con il passo di miglioramento (workflow/specs/repair-improvement.md): stesso repair_mode dei run
-            # senza passo, ma è un altro metodo; fuori da questo confronto (le righe vecchie non hanno il campo)
+        # repair con il passo di miglioramento (workflow/specs/repair-improvement.md): stesso repair_mode dei run senza
+        # passo, ma è un altro metodo ("improve"); le righe vecchie non hanno il campo
+        m = run_method(r)
+        if m is None:
             continue
-        by_instance.setdefault((r["instance_id"], method_key(r)), {})[r.get("repair_mode", "global")] = r
+        by_instance.setdefault((r["instance_id"], method_key(r)), {})[m] = r
     out = []
     for (iid, _), pair in sorted(by_instance.items()):
         if not all(m in pair for m in modes):
@@ -158,6 +182,27 @@ def compare_folder(folder: str, other: str = "components") -> list[dict]:
                         f"{m}_code_version": r.get("code_version")})
         if other == "components":
             rec["n_components"] = c.get("repair_n_components")
+        elif other in WITH_STEP:
+            # misure del passo (I6 di repair-improvement.md); merge_feasible separa i run senza repair (I4)
+            start, end = c.get("improve_obj_start"), c.get("improve_obj")
+            el = pair.get("elastic")
+            rec.update({"merge_feasible": c.get("merge_feasible"), "improve_ran": c.get("improve_ran"),
+                        "improve_status": c.get("improve_status"),
+                        "improve_gain": (100 * (start - end) / start if start and end is not None else None),
+                        "improve_obj_start": start, "improve_obj": end,
+                        "elastic_alone_UB": (el["heuristic_UB"] if el is not None and heuristic_ok(el) else None),
+                        "improve_zone_entities": c.get("improve_zone_entities"),
+                        "improve_zone_resources": c.get("improve_zone_resources"),
+                        "improve_blocked_units": c.get("improve_blocked_units"),
+                        "improve_time": ((c.get("improve_model_time") or 0) + (c.get("improve_resolution_time") or 0)
+                                         if c.get("improve_ran") is not None else None),
+                        "improve_time_to_best": c.get("improve_time_to_best"),
+                        "improve_units_moved": c.get("improve_units_moved"),
+                        "improve_units_down": c.get("improve_units_down"),
+                        "improve_activations_closed": c.get("improve_activations_closed"),
+                        "improve_activations_opened": c.get("improve_activations_opened"),
+                        "repair_last_first_solution_time": c.get("repair_last_first_solution_time"),
+                        "repair_last_resolution_time": c.get("repair_last_resolution_time")})
         else:
             # misure per giro del repair elastico (E9 di repair-elastic.md); per il repair attuale solo i repair model
             objs = c.get("repair_elastic_objs") or []
@@ -171,6 +216,56 @@ def compare_folder(folder: str, other: str = "components") -> list[dict]:
         rec["times_unreliable"] = rec["global_overlap"] or rec[f"{other}_overlap"]
         out.append(rec)
     return out
+
+
+def _median(values):
+    values = sorted(v for v in values if v is not None)
+    return values[len(values) // 2] if values else None
+
+
+def improve_summary(recs: list[dict], o: str = "improve") -> None:
+    """Misure del passo di miglioramento (I6 di repair-improvement.md) sulle istanze di una cartella."""
+    def f(v, spec=".2f"):
+        return "-" if v is None else format(v, spec)
+    ran = [r for r in recs if r["improve_ran"]]
+    statuses = {}
+    for r in recs:
+        if r["improve_ran"]:
+            statuses[r["improve_status"]] = statuses.get(r["improve_status"], 0) + 1
+    empty = sum(1 for r in recs if r["improve_ran"] is False)
+    print(f"passo: con modello {len(ran)}, senza modello (zona vuota) {empty}, "
+          f"non partito {sum(1 for r in recs if r['improve_ran'] is None)}, su {len(recs)}; stati {statuses}")
+    gains = [r["improve_gain"] for r in ran if r["improve_gain"] is not None]
+    if gains:
+        start = "sul repair elastico da solo" if o == "improve" else "sulla soluzione del repair senza obiettivo"
+        print(f"guadagno del passo {start} (% del costo): mediana {f(_median(gains))}, massimo "
+              f"{f(max(gains))}, nullo in {sum(1 for g in gains if g <= 1e-9)}")
+    # con il repair senza obiettivo (metodo finale) la partenza è peggiore del run elastico da solo: il controllo non vale
+    check = [r for r in ran if r["elastic_alone_UB"] is not None and r["improve_obj_start"] is not None]
+    if check and o == "improve":
+        diff = sum(1 for r in check
+                   if abs(r["elastic_alone_UB"] - r["improve_obj_start"]) > 1e-6 * max(1, abs(r["elastic_alone_UB"])))
+        print(f"partenza del passo = costo del run elastico da solo: {len(check) - diff} su {len(check)}")
+    times = [r["improve_time"] for r in ran]
+    print(f"tempo del passo (s): mediana {f(_median(times), '.1f')}, massimo {f(max(times) if times else None, '.1f')}; "
+          f"soluzione migliore trovata dopo (mediana) {f(_median([r['improve_time_to_best'] for r in ran]), '.1f')} s; "
+          f"zona mediana {f(_median([r['improve_zone_entities'] for r in ran]), '.0f')} entità")
+    last_first = [r["repair_last_first_solution_time"] for r in ran]
+    last_res = [r["repair_last_resolution_time"] for r in ran]
+    if any(v is not None for v in last_res):
+        print(f"ultimo repair model: prima soluzione dopo (mediana) {f(_median(last_first), '.1f')} s, risoluzione "
+              f"(mediana) {f(_median(last_res), '.1f')} s; somma delle risoluzioni "
+              f"{sum(v for v in last_res if v is not None):.0f} s, somma fino alla prima soluzione "
+              f"{sum(v for v in last_first if v is not None):.0f} s")
+    print(f"unità scese in totale {sum(r['improve_units_down'] or 0 for r in ran):.0f}, mosse "
+          f"{sum(r['improve_units_moved'] or 0 for r in ran):.0f}; attivazioni chiuse "
+          f"{sum(r['improve_activations_closed'] or 0 for r in ran)}, aperte "
+          f"{sum(r['improve_activations_opened'] or 0 for r in ran)}")
+    both = [r for r in recs if r["global_feasible"] and r[f"{o}_feasible"]]
+    worse = sum(1 for r in both if r[f"{o}_gamma"] > r["global_gamma"] + 1e-12)
+    better = sum(1 for r in both if r[f"{o}_gamma"] < r["global_gamma"] - 1e-12)
+    print(f"dove sono ammissibili entrambi ({len(both)}): Γ_H del passo peggiore del repair attuale in {worse}, "
+          f"migliore in {better}, uguale in {len(both) - worse - better}")
 
 
 def decide(recs: list[dict], other: str = "components") -> tuple[str, list[str]]:
@@ -199,7 +294,7 @@ def main():
     parser.add_argument("--csv", default=None, help="scrive anche la tabella per istanza in questo file CSV")
     args = parser.parse_args()
     o = args.other
-    short = {"components": "comp", "elastic": "elast"}[o]
+    short = {"components": "comp", "elastic": "elast", "improve": "passo", "final": "finale"}[o]
 
     def f(v, spec=".3f"):
         return "-" if v is None else format(v, spec)
@@ -209,12 +304,20 @@ def main():
         recs = compare_folder(folder, o)
         all_recs += recs
         print(f"== {folder}: {len(recs)} istanze con entrambi i repair")
-        last_col = "componenti" if o == "components" else "repair model (att → elast) | modelli elastici | Σ τ al 1° giro"
+        last_col = {"components": "componenti",
+                    "elastic": "repair model (att → elast) | modelli elastici | Σ τ al 1° giro",
+                    "improve": "passo: stato | guadagno % | zona (entità) | tempo s | unità scese | attivazioni chiuse/aperte",
+                    "final": "passo: stato | guadagno % | zona (entità) | tempo s | unità scese | attivazioni chiuse/aperte"}[o]
         print(f"q | offset | rilasciati (att → {short}) | ammissibile | Γ_H (att → {short}) | buona | Γ_F(t^H) | t^H s | D1 | "
               f"{last_col} | tempi non affidabili")
         for r in sorted(recs, key=lambda r: (r["q"] or 0, str(r["offset_set"]))):
             if o == "components":
                 extra = f"{r['n_components']}"
+            elif o in WITH_STEP:
+                state = r["improve_status"] if r["improve_ran"] else ("senza modello" if r["improve_ran"] is False else "-")
+                extra = (f"{state} | {f(r['improve_gain'], '.2f')} | {r['improve_zone_entities']} | "
+                         f"{f(r['improve_time'], '.1f')} | {f(r['improve_units_down'], '.0f')} | "
+                         f"{r['improve_activations_closed']}/{r['improve_activations_opened']}")
             else:
                 extra = (f"{r['global_n_repair_models']} → {r['elastic_n_repair_models']} | {r['elastic_n_elastic']} | "
                          f"{f(r['elastic_first_sum_tau'], '.0f')}")
@@ -236,6 +339,8 @@ def main():
             el_t = sum(r["elastic_elastic_time"] for r in recs)
             print(f"dove sono ammissibili entrambi ({len(both)}): Γ_H peggiore con il repair elastico in {worse}, "
                   f"migliore in {better}; tempo dei modelli elastici {el_t:.0f} s su {sum(rep_t):.0f} s di repair elastico")
+        if o in WITH_STEP and recs:
+            improve_summary(recs, o)
         for m, name in (("global", "attuale"), (o, LABEL[o])):
             errs = [r for r in recs if r[f"{m}_error"]]
             vers = sorted({str(r[f"{m}_code_version"]) for r in recs})
@@ -248,6 +353,13 @@ def main():
         for line in lines:
             print("  " + line)
         print(f"  scelta secondo il criterio: {choice}")
+        if o in WITH_STEP and any(r["merge_feasible"] for r in recs):
+            # nel CFL il passo gira anche senza repair (I4): i due casi anche separati
+            for label, sub in (("con repair", [r for r in recs if not r["merge_feasible"]]),
+                               ("senza repair (soluzione unita ammissibile)", [r for r in recs if r["merge_feasible"]])):
+                if sub:
+                    choice_s, lines_s = decide(sub, o)
+                    print(f"  {label}, {len(sub)} istanze: " + "; ".join(lines_s) + f" -> {choice_s}")
         if sb.count(False):
             same_recs = [r for r in recs if r["same_before_repair"]]
             choice2, lines2 = decide(same_recs, o)

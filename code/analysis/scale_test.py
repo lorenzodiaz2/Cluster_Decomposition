@@ -166,6 +166,14 @@ def fmt(v, spec):
     return "-" if v is None else format(v, spec)
 
 
+def step_kind(r: dict) -> str:
+    """Passo di miglioramento del run: "false" (senza), "true" (con), "final" (metodo finale: repair senza obiettivo,
+    I11 di workflow/specs/repair-improvement.md). Le righe vecchie non hanno i campi: valgono i default."""
+    if not r.get("improve", False):
+        return "false"
+    return "true" if r.get("repair_objective", True) else "final"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Euristica contro modello completo allo stesso tempo t^H")
     parser.add_argument("folder", help="cartella con results.jsonl e incumbents.csv")
@@ -175,9 +183,10 @@ def main():
     parser.add_argument("--repair-mode", default="global",
                         help="repair da analizzare: global (attuale, default), components o all; le righe senza il campo "
                              "sono del repair attuale")
-    parser.add_argument("--improve", default="false", choices=("false", "true", "all"),
+    parser.add_argument("--improve", default="false", choices=("false", "true", "final", "all"),
                         help="passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md): false (senza, "
-                             "default), true (con) o all; le righe senza il campo sono senza passo")
+                             "default), true (con), final (metodo finale: repair senza obiettivo, Task 7) o all; le "
+                             "righe senza il campo sono senza passo")
     parser.add_argument("--sim-lambda", default="0",
                         help="peso λ del termine cooperativo nella similarità (CFL, workflow/specs/similarity-activation.md): "
                              "0 (similarità attuale, default), un altro valore o all; le righe senza il campo hanno λ = 0")
@@ -197,7 +206,7 @@ def main():
             continue
         if args.repair_mode != "all" and r.get("repair_mode", "global") != args.repair_mode:
             continue
-        if args.improve != "all" and bool(r.get("improve", False)) != (args.improve == "true"):
+        if args.improve != "all" and step_kind(r) != args.improve:
             continue
         if args.sim_lambda != "all" and float(r.get("sim_activation_lambda", 0.0)) != float(args.sim_lambda):
             continue
