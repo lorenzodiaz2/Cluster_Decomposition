@@ -362,6 +362,52 @@ def run_repair_improve(variant: str, final: bool = False) -> None:
                         run_global=False)
 
 
+# ----- metodo finale su tutte le campagne (decisione del leader del 06/12/2026) -----
+# campagna A (A1-A4), campagna B e ablazioni con il metodo finale. A differenza del CPA il modello completo manca ancora
+# per molte istanze: il runner lo risolve dove manca e riusa il riferimento dove c'è già (CFL_Runner.run). La A1 del
+# SS-CFL coincide con quella del lotto repair_final (stessi id): la ripresa salta i run già fatti
+FINAL_CAMPAIGNS = ("final_A", "final_B", "final_ablations")
+
+
+def campaign_final_A(variant: str) -> list[CFL_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_A(variant)]                                       # 840
+
+
+def campaign_final_B(variant: str) -> list[CFL_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_B(variant)]                                       # 200
+
+
+def campaign_final_ablations(variant: str) -> list[CFL_Instance_Settings]:
+    # stesse liste di run_ablations_A
+    base = campaign_A_base(variant)
+    reduced = [st for st in base if st.n_quadrants in Q_REDUCED]
+    m_star = M_STAR[variant]
+    settings = ([replace(st, partitioner="random") for st in base]                                           # 120
+                + [replace(st, max_cluster_size=round(f * m_star)) for st in reduced for f in (0.5, 0.75, 1.25, 1.5)]  # 240
+                + [replace(st, k=k) for st in reduced for k in (5, 15)])                                      # 120
+    return [replace(st, **FINAL_METHOD) for st in settings]
+
+
+def block_label_ablation(st: CFL_Instance_Settings) -> str:
+    if st.partitioner != "nj":
+        return f"partizione {st.partitioner}"
+    if st.max_cluster_size != M_STAR[st.variant]:
+        return f"M={st.max_cluster_size}"
+    return f"k={st.k}"
+
+
+def run_final(campaign: str, variant: str) -> None:
+    if campaign == "final_A":
+        CFL_Runner(OUT_A[variant], threads=THREADS).run_all(
+            campaign_final_A(variant), label_fn=lambda st: f"metodo finale {block_label_A(st)}")
+    elif campaign == "final_B":
+        CFL_Runner(OUT_B[variant], threads=THREADS).run_all(
+            campaign_final_B(variant), label_fn=lambda st: f"metodo finale {block_label_B(st)}")
+    else:
+        CFL_Runner(OUT_A[variant], threads=THREADS).run_all(
+            campaign_final_ablations(variant), label_fn=lambda st: f"metodo finale ablazione {block_label_ablation(st)}")
+
+
 def block_label_B(st: CFL_Instance_Settings) -> str:
     # nome della sottofamiglia della campagna B, solo per la stampa a video
     size = "mass q=4" if st.grid_side == 2 * quadrant_side(st.variant) else "mass q=6"
@@ -377,10 +423,12 @@ if __name__ == '__main__':
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description="Campagne CFL")
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B per SS e SD; rilanciando riprende dai run non ancora completati
-    campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr", "repair_improve", "repair_final")
+    campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr", "repair_improve",
+                 "repair_final") + FINAL_CAMPAIGNS
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr, repair_improve, "
-                             "repair_final (default: A B)")
+                             "repair_final, final_A, final_B, final_ablations (default: A B; A, B e ablations_A usano "
+                             "il repair di prima, final_* il metodo finale)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
     invalid = [c for c in args.campaign if c not in campaigns]
@@ -410,7 +458,9 @@ if __name__ == '__main__':
                 check_references(repair_improve_folder(variant), campaign_repair_improve(variant, final))
     for variant in args.variant:
         for campaign in args.campaign:
-            if campaign == "A":
+            if campaign in FINAL_CAMPAIGNS:
+                run_final(campaign, variant)
+            elif campaign == "A":
                 CFL_Runner(OUT_A[variant], threads=THREADS).run_all(campaign_A(variant), label_fn=block_label_A)
             elif campaign == "B":
                 CFL_Runner(OUT_B[variant], threads=THREADS).run_all(campaign_B(variant), label_fn=block_label_B)

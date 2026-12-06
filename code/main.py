@@ -417,6 +417,71 @@ def run_repair_improve(final: bool = False) -> None:
                                                                        f"q={st.n_quadrants} offset={st.offset}")
 
 
+# ----- metodo finale su tutte le campagne (decisione del leader del 06/12/2026) -----
+# campagna A (A1-A4), campagna B e ablazioni con il metodo finale, solo euristica, riusando il modello completo già
+# risolto nelle cartelle delle campagne. La A1 coincide con quella del lotto repair_final (stessi id): la ripresa salta
+# i run già fatti. I riferimenti di tutti i lotti richiesti si controllano prima di iniziare
+FINAL_CAMPAIGNS = ("final_A", "final_B", "final_ablations")
+
+
+def campaign_final_A() -> list[MCPA_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_A()]                                              # 720
+
+
+def campaign_final_B() -> list[MCPA_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_B()]                                              # 200
+
+
+def campaign_final_ablations() -> list[MCPA_Instance_Settings]:
+    # stesse liste di run_ablations_A; anche per k = 5 e 15 il modello completo è già risolto (k cambia l'istanza,
+    # quindi il riferimento è quello del run dell'ablazione con lo stesso k)
+    base = campaign_A_base()
+    reduced = [st for st in base if st.n_quadrants in Q_REDUCED]
+    settings = ([replace(st, partitioner="random") for st in base]                                           # 120
+                + [replace(st, max_cluster_size=round(f * M_STAR)) for st in reduced for f in (0.5, 0.75, 1.25, 1.5)]  # 240
+                + [replace(st, k=k) for st in reduced for k in (5, 15)])                                      # 120
+    return [replace(st, **FINAL_METHOD) for st in settings]
+
+
+def block_label_ablation(st: MCPA_Instance_Settings) -> str:
+    if st.partitioner != "nj":
+        return f"partizione {st.partitioner}"
+    if st.max_cluster_size != M_STAR:
+        return f"M={st.max_cluster_size}"
+    return f"k={st.k}"
+
+
+def final_batch(campaign: str):
+    # (cartella, run, nome del blocco) di un lotto del metodo finale
+    if campaign == "final_A":
+        return OUT_A, campaign_final_A(), lambda st: f"metodo finale {block_label_A(st)} q={st.n_quadrants} offset={st.offset}"
+    if campaign == "final_B":
+        return OUT_B, campaign_final_B(), lambda st: f"metodo finale {block_label_B(st)}"
+    return OUT_A, campaign_final_ablations(), lambda st: (f"metodo finale ablazione {block_label_ablation(st)} "
+                                                         f"q={st.n_quadrants} offset={st.offset}")
+
+
+def check_final_references(campaigns: list[str]) -> None:
+    # si ferma prima di iniziare se per qualche istanza manca un run di riferimento utilizzabile
+    for campaign in campaigns:
+        out_dir, settings_list, _ = final_batch(campaign)
+        runner = MCPA_Runner(out_dir, threads=THREADS)
+
+        def usable(instance_id):
+            ref = runner.global_references.get(instance_id)
+            return (ref is not None and not ref.get("error") and not ref.get("global_error")
+                    and os.path.isfile(os.path.join(runner.instances_dir, f"{instance_id}.json.gz")))
+        missing = [st.instance_id for st in settings_list if not usable(st.instance_id)]
+        if missing:
+            raise SystemExit(f"{campaign}, {out_dir}: manca un run di riferimento utilizzabile per {len(missing)} istanze "
+                             f"(per esempio {missing[0]})")
+
+
+def run_final(campaign: str) -> None:
+    out_dir, settings_list, label_fn = final_batch(campaign)
+    MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, run_global=False, label_fn=label_fn)
+
+
 def campaign_tuning() -> list[MCPA_Instance_Settings]:
     # istanze di taratura (tipo A1): 4 offset x 2 q x 3 repliche = 24, con la prima variante di similarità
     return _independent_seeds([_quadrant_settings(q, o, r, **TUNING_VARIANTS[0])
@@ -574,7 +639,8 @@ def remove_runs_B(first: int = 101, last: int = 117):
 def expected_runs_A() -> list[MCPA_Instance_Settings]:
     # tutti i run che il codice attuale prevede nella cartella della campagna A: campagna + ablazioni + A1 con il repair
     # per componenti + A1 con il repair elastico + A1 con il repair elastico e il passo di miglioramento + A1 con il
-    # metodo finale (le tre liste delle ablazioni devono restare uguali a quelle di run_ablations_A)
+    # metodo finale + campagna A e ablazioni con il metodo finale (le tre liste delle ablazioni devono restare uguali a
+    # quelle di run_ablations_A e di campaign_final_ablations)
     base = campaign_A_base()
     reduced = [st for st in base if st.n_quadrants in Q_REDUCED]
     return (campaign_A()
@@ -584,7 +650,9 @@ def expected_runs_A() -> list[MCPA_Instance_Settings]:
             + campaign_repair_components_A1()
             + campaign_repair_elastic_A1()
             + campaign_repair_improve_A1()
-            + campaign_repair_improve_A1(final=True))
+            + campaign_repair_improve_A1(final=True)
+            + campaign_final_A()
+            + campaign_final_ablations())
 
 
 def remove_unexpected_runs_A(dry_run: bool = True, out_dir: str = OUT_A):
@@ -672,11 +740,12 @@ if __name__ == '__main__':
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: tuning, tuning_similarity, A, B, ablations_A, infeasible_attempts, "
                              "scale, scale_random, scale_groups, scale_cap56, repair_components, repair_components_A1, "
-                             "repair_elastic, repair_improve, repair_final (default: A B)")
+                             "repair_elastic, repair_improve, repair_final, final_A, final_B, final_ablations "
+                             "(default: A B; A, B e ablations_A usano il repair di ottobre, final_* il metodo finale)")
     args = parser.parse_args()
     valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
              "scale_random", "scale_groups", "scale_cap56", "repair_components", "repair_components_A1", "repair_elastic",
-             "repair_improve", "repair_final")
+             "repair_improve", "repair_final") + FINAL_CAMPAIGNS
     invalid = [c for c in args.campaign if c not in valid]
     if invalid:
         parser.error(f"campagne non valide: {invalid} (scegliere tra {', '.join(valid)})")
@@ -718,8 +787,13 @@ if __name__ == '__main__':
               "e rilanciare per eseguire le campagne.")
         raise SystemExit(0)
 
+    # lotti del metodo finale: riferimenti di tutti quelli richiesti controllati prima di iniziare
+    check_final_references([c for c in args.campaign if c in FINAL_CAMPAIGNS])
+
     for campaign in args.campaign:
-        if campaign == "A":
+        if campaign in FINAL_CAMPAIGNS:
+            run_final(campaign)
+        elif campaign == "A":
             MCPA_Runner(OUT_A, threads=THREADS).run_all(campaign_A(), label_fn=block_label_A)
         elif campaign == "B":
             MCPA_Runner(OUT_B, threads=THREADS).run_all(campaign_B(), label_fn=block_label_B)
