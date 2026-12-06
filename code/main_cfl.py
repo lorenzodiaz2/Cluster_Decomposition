@@ -365,8 +365,10 @@ def run_repair_improve(variant: str, final: bool = False) -> None:
 # ----- metodo finale su tutte le campagne (decisione del leader del 06/12/2026) -----
 # campagna A (A1-A4), campagna B e ablazioni con il metodo finale. A differenza del CPA il modello completo manca ancora
 # per molte istanze: il runner lo risolve dove manca e riusa il riferimento dove c'è già (CFL_Runner.run). La A1 del
-# SS-CFL coincide con quella del lotto repair_final (stessi id): la ripresa salta i run già fatti
-FINAL_CAMPAIGNS = ("final_A", "final_B", "final_ablations")
+# SS-CFL coincide con quella del lotto repair_final (stessi id): la ripresa salta i run già fatti. final_scale: prova di
+# scala a offset fissi (scale) e casuali (scale_random) con le impostazioni dei lotti di scala (run_scale_batch); il
+# MS-CFL scale_random coincide con quello del lotto repair_final
+FINAL_CAMPAIGNS = ("final_A", "final_B", "final_ablations", "final_scale")
 
 
 def campaign_final_A(variant: str) -> list[CFL_Instance_Settings]:
@@ -396,8 +398,21 @@ def block_label_ablation(st: CFL_Instance_Settings) -> str:
     return f"k={st.k}"
 
 
+def campaign_final_scale(variant: str) -> list[CFL_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_scale(variant)]                                   # 27
+
+
+def campaign_final_scale_random(variant: str) -> list[CFL_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_scale_random(variant)]                            # 18
+
+
 def run_final(campaign: str, variant: str) -> None:
-    if campaign == "final_A":
+    if campaign == "final_scale":
+        run_scale_batch(OUT_SCALE[variant], campaign_final_scale(variant),
+                        lambda st: f"metodo finale {block_label_scale(st)}")
+        run_scale_batch(OUT_SCALE_RANDOM[variant], campaign_final_scale_random(variant),
+                        lambda st: f"metodo finale {block_label_random(st)}")
+    elif campaign == "final_A":
         CFL_Runner(OUT_A[variant], threads=THREADS).run_all(
             campaign_final_A(variant), label_fn=lambda st: f"metodo finale {block_label_A(st)}")
     elif campaign == "final_B":
@@ -427,7 +442,7 @@ if __name__ == '__main__':
                  "repair_final") + FINAL_CAMPAIGNS
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr, repair_improve, "
-                             "repair_final, final_A, final_B, final_ablations (default: A B; A, B e ablations_A usano "
+                             "repair_final, final_A, final_B, final_ablations, final_scale (default: A B; A, B e ablations_A usano "
                              "il repair di prima, final_* il metodo finale)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()

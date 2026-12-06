@@ -420,8 +420,10 @@ def run_repair_improve(final: bool = False) -> None:
 # ----- metodo finale su tutte le campagne (decisione del leader del 06/12/2026) -----
 # campagna A (A1-A4), campagna B e ablazioni con il metodo finale, solo euristica, riusando il modello completo già
 # risolto nelle cartelle delle campagne. La A1 coincide con quella del lotto repair_final (stessi id): la ripresa salta
-# i run già fatti. I riferimenti di tutti i lotti richiesti si controllano prima di iniziare
-FINAL_CAMPAIGNS = ("final_A", "final_B", "final_ablations")
+# i run già fatti. I riferimenti di tutti i lotti richiesti si controllano prima di iniziare. final_scale: prova di scala
+# a offset fissi (scale, 27 istanze) con le impostazioni del suo lotto (run_scale); scale_random è già nel lotto
+# repair_final
+FINAL_CAMPAIGNS = ("final_A", "final_B", "final_ablations", "final_scale")
 
 
 def campaign_final_A() -> list[MCPA_Instance_Settings]:
@@ -443,6 +445,10 @@ def campaign_final_ablations() -> list[MCPA_Instance_Settings]:
     return [replace(st, **FINAL_METHOD) for st in settings]
 
 
+def campaign_final_scale() -> list[MCPA_Instance_Settings]:
+    return [replace(st, **FINAL_METHOD) for st in campaign_scale()]                                          # 27
+
+
 def block_label_ablation(st: MCPA_Instance_Settings) -> str:
     if st.partitioner != "nj":
         return f"partizione {st.partitioner}"
@@ -457,6 +463,8 @@ def final_batch(campaign: str):
         return OUT_A, campaign_final_A(), lambda st: f"metodo finale {block_label_A(st)} q={st.n_quadrants} offset={st.offset}"
     if campaign == "final_B":
         return OUT_B, campaign_final_B(), lambda st: f"metodo finale {block_label_B(st)}"
+    if campaign == "final_scale":
+        return OUT_SCALE, campaign_final_scale(), lambda st: f"metodo finale {block_label_scale(st)}"
     return OUT_A, campaign_final_ablations(), lambda st: (f"metodo finale ablazione {block_label_ablation(st)} "
                                                          f"q={st.n_quadrants} offset={st.offset}")
 
@@ -479,7 +487,10 @@ def check_final_references(campaigns: list[str]) -> None:
 
 def run_final(campaign: str) -> None:
     out_dir, settings_list, label_fn = final_batch(campaign)
-    MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, run_global=False, label_fn=label_fn)
+    if campaign == "final_scale":   # similarità veloce e NodefileStart come nel lotto di scala originale
+        run_scale(out_dir, settings_list, label_fn, run_global=False)
+    else:
+        MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, run_global=False, label_fn=label_fn)
 
 
 def campaign_tuning() -> list[MCPA_Instance_Settings]:
@@ -740,7 +751,7 @@ if __name__ == '__main__':
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: tuning, tuning_similarity, A, B, ablations_A, infeasible_attempts, "
                              "scale, scale_random, scale_groups, scale_cap56, repair_components, repair_components_A1, "
-                             "repair_elastic, repair_improve, repair_final, final_A, final_B, final_ablations "
+                             "repair_elastic, repair_improve, repair_final, final_A, final_B, final_ablations, final_scale "
                              "(default: A B; A, B e ablations_A usano il repair di ottobre, final_* il metodo finale)")
     args = parser.parse_args()
     valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
