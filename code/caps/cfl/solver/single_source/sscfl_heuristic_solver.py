@@ -123,6 +123,6 @@ class SSCFL_Heuristic_Solver(CFL_Heuristic_Solver):
         else:
             client_by_id = {c.id: c for c in self.clients}
             return gp.quicksum(
-                self.y[fid, cid] * self.cost[(fid, cid)] * client_by_id[cid].demand    # per le istanze della cartella single source togliere l'ultimo fattore, per le istanze TB lasciarlo
+                self.y[fid, cid] * self.cost[(fid, cid)] * client_by_id[cid].demand    # costi per unità di domanda per tutte le istanze (letteratura: convertiti alla lettura, L3 di workflow/specs/literature-instances.md)
                 for (fid, cid) in self.y.keys()
             )

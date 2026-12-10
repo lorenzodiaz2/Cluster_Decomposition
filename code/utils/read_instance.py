@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Callable, Any
 import networkx as nx
 import pandas as pd
 
@@ -7,237 +6,111 @@ from caps.cfl.elements.client import Client
 from caps.cfl.elements.facility import Facility
 
 
-def read_or_instance(
+# ----- istanze CFL di letteratura (workflow/specs/literature-instances.md, Task 1) -----
+#
+# Formati (Readme dei file):
+#   "orlib" (OR-Library, Holmberg, Yang): |J| |I|, poi s_j f_j per ogni facility, d_1..d_|I|, poi |J| righe di |I| costi
+#            c_ji = costo di TUTTA la domanda del cliente i servita dalla facility j;
+#   "tbed"  (TBED1, Test Bed C): |J| |I|, d_1..d_|I|, s_1..s_|J|, f_1..f_|J|, poi |J| righe di |I| costi
+#            c_ji = costo per UNITÀ di domanda. Nei file TBED1 300 x 1500 l'intestazione è invertita ("1500 300"): l'ordine
+#            giusto si riconosce dal numero di valori nel file.
+# Il codice ragiona sempre per unità di domanda (come per le istanze generate): i costi "orlib" si convertono alla
+# lettura in c_ji / d_i (decisione L3). Ogni cliente tiene solo le MAX_STORED_FACILITIES facility più economiche
+# (decisione L5), come find_nearest_facilities per le istanze generate; il grafo ha solo i nodi di clienti e facility,
+# senza archi (il solver usa solo k_facilities, all_facilities e distances_to_facilities dei clienti).
+
+LITERATURE_FORMATS = ("orlib", "tbed")
+
+
+def _literature_sizes(fmt: str, first: int, second: int, n_values: int, filepath) -> tuple[int, int]:
+    # (J, I) che tornano con il numero di valori del file: 2 + 2J + I + J*I in entrambi i formati
+    expected = lambda J, I: 2 + 2 * J + I + J * I
+    if expected(first, second) == n_values:
+        return first, second
+    if fmt == "tbed" and expected(second, first) == n_values:
+        return second, first        # intestazione invertita (TBED1 300 x 1500)
+    raise ValueError(f"File '{filepath}': {n_values} valori, non compatibili con l'intestazione {first} {second} "
+                     f"(formato '{fmt}')")
+
+
+def read_literature_instance(
     filepath: str | Path,
-    k: int | None = None,
-    *,
-    node_id: Callable[[str, int], Any] | None = None,
-) -> tuple[nx.DiGraph, list[Client], list[Facility]]:
-
-    filepath = Path(filepath)
-    tokens = filepath.read_text().split()
-    if len(tokens) < 2:
-        raise ValueError(f"File '{filepath}' non valido: contiene meno di 2 token.")
-
-    it = iter(tokens)
-    try:
-        J = int(next(it))  # facilities
-        I = int(next(it))  # clients
-    except StopIteration:
-        raise ValueError(f"File '{filepath}' troncato: mancano J e I.")
-
-    if k is None:
-        k = J
-
-    if node_id is None:
-        node_id = lambda kind, idx: (kind, idx)
-
-    # facilities: capacity + opening cost
-    capacities = [0.0] * J
-    open_costs = [0.0] * J
-    for j in range(J):
-        try:
-            capacities[j] = float(next(it))
-            open_costs[j] = float(next(it))
-        except StopIteration:
-            raise ValueError(f"File '{filepath}' troncato: mancano (capacity, opening_cost) per qualche facility.")
-
-    # demands
-    demands = []
-    for _ in range(I):
-        try:
-            demands.append(float(next(it)))
-        except StopIteration:
-            raise ValueError(f"File '{filepath}' troncato: mancano le domande dei clienti.")
-
-    # build objects (position coerente col node_id)
-    clients: list[Client] = []
-    for i in range(I):
-        cpos = node_id("c", i)
-        clients.append(Client(i, cpos, demands[i]))
-
-    facilities: list[Facility] = []
-    for j in range(J):
-        fpos = node_id("f", j)
-        facilities.append(Facility(j, fpos, capacities[j], open_costs[j]))
-
-    # graph
-    G = nx.DiGraph()
-
-    for i, c in enumerate(clients):
-        cnode = node_id("c", i)
-        G.add_node(cnode, kind="client", demand=c.demand, obj=c)
-
-    for j, f in enumerate(facilities):
-        fnode = node_id("f", j)
-        G.add_node(fnode, kind="facility", capacity=f.capacity, opening_cost=f.activation_cost, obj=f)
-
-    # read costs and add edges on the fly: c_{j,i}
-    for j in range(J):
-        fnode = node_id("f", j)
-        for i in range(I):
-            cnode = node_id("c", i)
-            try:
-                cost = float(next(it))
-            except StopIteration:
-                raise ValueError(f"File '{filepath}' troncato: mancano costi di assegnazione.")
-            G.add_edge(cnode, fnode, cost=cost)
-
-    set_client_facility_lists_from_cost_graph(G, clients, k)
-    return G, clients, facilities
-
-
-
-def read_tbed1_instance(
-    filepath: str | Path,
+    fmt: str,
     k: int,
-    *,
-    node_id: Callable[[str, int], Any] | None = None,
+    max_stored: int | None = None,
 ) -> tuple[nx.DiGraph, list[Client], list[Facility]]:
     """
-    Parse TBED1 instances (TB1..TB5) from OR-Brescia.
-
-    Format (from readme):
-        |J| |I|
-        d_1 ... d_|I|
-        s_1 ... s_|J|
-        f_1 ... f_|J|
-        c_{11} ... c_{1|I|}
-        ...
-        c_{|J|1} ... c_{|J||I|}
-
-    where c_{ji} is the cost of supplying ONE unit of demand of customer i from facility j.
-
-    Returns:
-        G: nx.DiGraph with edges client->facility storing "cost" attribute (unit cost)
-        clients: list[Client]
-        facilities: list[Facility]
+    Legge un'istanza CFL di letteratura nel formato fmt ("orlib" o "tbed"). Restituisce (G, clienti, facility) come gli
+    altri lettori: per ogni cliente k_facilities (candidate: le più economiche, finché sono almeno k e la loro capacità
+    copre la domanda), all_facilities (le max_stored più economiche, almeno le candidate) e distances_to_facilities
+    (costo per unità di domanda verso le facility di all_facilities). Ordine delle facility: costo, poi capacità
+    decrescente, poi id (come i lettori precedenti, tolti il 10/12/2026). max_stored = None vuol dire
+    MAX_STORED_FACILITIES; per tenere tutte le facility passare max_stored = J.
     """
+    import numpy as np
+    from caps.cfl.elements.client import MAX_STORED_FACILITIES
+
+    if fmt not in LITERATURE_FORMATS:
+        raise ValueError(f"formato '{fmt}' non supportato (usare uno di {LITERATURE_FORMATS})")
+    if max_stored is None:
+        max_stored = MAX_STORED_FACILITIES
+
     filepath = Path(filepath)
-    tokens = filepath.read_text().split()
-    if len(tokens) < 2:
-        raise ValueError(f"File '{filepath}' non valido: contiene meno di 2 token.")
+    # molti file Holmberg finiscono con byte nulli di riempimento: valgono come spazi. Un file con valori in più o in meno
+    # (per esempio Holmberg p47, con byte nulli in mezzo e 1029 valori invece di 1012) si ferma al controllo delle
+    # dimensioni invece di essere letto a metà come facevano i lettori vecchi
+    values = np.array(filepath.read_text().replace("\x00", " ").split(), dtype=np.float64)
+    if len(values) < 2:
+        raise ValueError(f"File '{filepath}' non valido: contiene meno di 2 valori.")
+    J, I = _literature_sizes(fmt, int(values[0]), int(values[1]), len(values), filepath)
 
-    it = iter(tokens)
-    try:
-        J = int(next(it))  # facilities
-        I = int(next(it))  # customers / clients
-    except StopIteration:
-        raise ValueError(f"File '{filepath}' troncato: mancano J e I.")
+    pos = 2
+    if fmt == "orlib":
+        pairs = values[pos:pos + 2 * J].reshape(J, 2)
+        capacities, open_costs = pairs[:, 0], pairs[:, 1]
+        pos += 2 * J
+        demands = values[pos:pos + I]
+        pos += I
+    else:
+        demands = values[pos:pos + I]
+        pos += I
+        capacities = values[pos:pos + J]
+        pos += J
+        open_costs = values[pos:pos + J]
+        pos += J
+    costs = values[pos:pos + J * I].reshape(J, I)          # costs[j, i]
+    if np.any(demands <= 0):
+        raise ValueError(f"File '{filepath}': domande non positive")
+    if fmt == "orlib":
+        costs = costs / demands[np.newaxis, :]              # costo per unità di domanda (L3)
 
-    if node_id is None:
-        node_id = lambda kind, idx: (kind, idx)
+    clients = [Client(i, ("c", i), float(demands[i])) for i in range(I)]
+    facilities = [Facility(j, ("f", j), float(capacities[j]), float(open_costs[j])) for j in range(J)]
 
-    # demands d_i (i=1..I)
-    demands: list[float] = []
-    for _ in range(I):
-        try:
-            demands.append(float(next(it)))
-        except StopIteration:
-            raise ValueError(f"File '{filepath}' troncato: mancano le domande dei clienti (d_i).")
-
-    # capacities s_j (j=1..J)
-    capacities: list[float] = []
-    for _ in range(J):
-        try:
-            capacities.append(float(next(it)))
-        except StopIteration:
-            raise ValueError(f"File '{filepath}' troncato: mancano le capacità delle facility (s_j).")
-
-    # opening costs f_j (j=1..J)
-    open_costs: list[float] = []
-    for _ in range(J):
-        try:
-            open_costs.append(float(next(it)))
-        except StopIteration:
-            raise ValueError(f"File '{filepath}' troncato: mancano i costi di apertura (f_j).")
-
-    # build objects (positions consistent with node_id)
-    clients: list[Client] = []
-    for i in range(I):
-        cpos = node_id("c", i)
-        clients.append(Client(i, cpos, demands[i]))
-
-    facilities: list[Facility] = []
-    for j in range(J):
-        fpos = node_id("f", j)
-        facilities.append(Facility(j, fpos, capacities[j], open_costs[j]))
-
-    # graph
     G = nx.DiGraph()
-
-    for i, c in enumerate(clients):
-        cnode = node_id("c", i)
-        G.add_node(cnode, kind="client", demand=c.demand, obj=c)
-
-    for j, f in enumerate(facilities):
-        fnode = node_id("f", j)
-        G.add_node(
-            fnode,
-            kind="facility",
-            capacity=f.capacity,
-            opening_cost=f.activation_cost,
-            obj=f,
-        )
-
-    # costs c_{j,i}: J rows, each with I costs (unit costs!)
-    for j in range(J):
-        fnode = node_id("f", j)
-        for i in range(I):
-            cnode = node_id("c", i)
-            try:
-                unit_cost = float(next(it))
-            except StopIteration:
-                raise ValueError(
-                    f"File '{filepath}' troncato: mancano costi c_{{j,i}} (unit cost) alla riga facility {j}."
-                )
-            G.add_edge(cnode, fnode, cost=unit_cost)
-
-    # If extra tokens exist, warn (optional). Here we treat it as an error to catch format issues.
-    try:
-        extra = next(it)
-        raise ValueError(f"File '{filepath}' contiene token extra non attesi (es. '{extra}'): formato non conforme?")
-    except StopIteration:
-        pass
-
-    set_client_facility_lists_from_cost_graph(G, clients, k, node_id=node_id)
-    return G, clients, facilities
-
-
-
-
-def set_client_facility_lists_from_cost_graph(
-    G: nx.DiGraph,
-    clients: list[Client],
-    k: int,
-    *,
-    node_id=lambda kind, idx: (kind, idx),
-) -> None:
-
     for c in clients:
-        cnode = node_id("c", c.id)
+        G.add_node(c.position, kind="client", demand=c.demand, obj=c)
+    for f in facilities:
+        G.add_node(f.position, kind="facility", capacity=f.capacity, opening_cost=f.activation_cost, obj=f)
 
-        scored = []
-        for fnode in G.successors(cnode):
-            f: Facility = G.nodes[fnode]["obj"]
-            cost = G[cnode][fnode]["cost"]
-            scored.append((cost, -f.capacity, f.id, f))  # f.id per determinismo
-
-            c.distances_to_facilities[f.id] = cost
-
-        scored.sort(key=lambda t: (t[0], t[1], t[2]))
-        ordered = [f for *_ , f in scored]
-        c.all_facilities = ordered
-
+    facility_ids = np.arange(J)
+    for i, c in enumerate(clients):
+        col = costs[:, i]
+        # lexsort ordina per l'ultima chiave, poi le precedenti: costo, capacità decrescente, id
+        order = np.lexsort((facility_ids, -capacities, col))
         chosen = []
-        cap_sum = 0
-        for f in ordered:
-            chosen.append(f)
-            cap_sum += f.capacity
+        cap_sum = 0.0
+        for j in order:
+            chosen.append(int(j))
+            cap_sum += capacities[j]
             if len(chosen) >= k and cap_sum >= c.demand:
                 break
+        stored = order[:max(max_stored, len(chosen))]
+        c.k_facilities = [facilities[j] for j in chosen]
+        c.all_facilities = [facilities[int(j)] for j in stored]
+        c.distances_to_facilities = {int(j): float(col[j]) for j in stored}
 
-        c.k_facilities = chosen
+    return G, clients, facilities
 
 
 def get_sum_from_array_string(arr):

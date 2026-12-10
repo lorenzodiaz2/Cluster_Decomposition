@@ -48,6 +48,12 @@ METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta",
 # repair_objective: stessa spec, Task 7)
 DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear", "improve": False,
                        "repair_objective": True}
+# campi d'istanza aggiunti per le istanze di letteratura (workflow/specs/literature-instances.md, Task 3): vuoti nelle
+# istanze generate, dove non entrano né nell'id dell'istanza né in quello del run (gli id già fatti non cambiano)
+LITERATURE_FIELDS = ("instance_file", "instance_format", "instance_set")
+LITERATURE_FAMILY = "literature"
+# cartella code/: i file delle istanze di letteratura si indicano relativi a questa, con "/" (stessi id su ogni macchina)
+CODE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times", "global_time_limit", "global_UB", "global_LB", "global_mip_gap", "global_n_incumbents", "global_error",
@@ -93,22 +99,49 @@ class CFL_Instance_Settings:
     improve: bool = False
     # metodo finale, solo con il passo (I11 della stessa spec): repair model senza obiettivo
     repair_objective: bool = True
+    # istanze di letteratura (family = "literature", workflow/specs/literature-instances.md): file relativo a code/ con
+    # "/", formato del lettore ("orlib" o "tbed") e nome dell'insieme (es. "orlib", "holmberg", "yang", "tbed1",
+    # "testbedC"); i campi della griglia e del generatore non si usano. Si costruiscono con literature_settings
+    instance_file: str | None = None
+    instance_format: str | None = None
+    instance_set: str | None = None
 
     def __post_init__(self):
         if self.variant not in VARIANTS:
             raise ValueError(f"variant '{self.variant}' non supportata (usare 'ss' o 'sd')")
         # le tuple diventano liste quando passano da JSON: le normalizzo per avere id stabili
-        self.demand_range = tuple(self.demand_range)
-        self.capacity_range = tuple(self.capacity_range)
+        if self.demand_range is not None:
+            self.demand_range = tuple(self.demand_range)
+        if self.capacity_range is not None:
+            self.capacity_range = tuple(self.capacity_range)
         # λ sempre float: 10 e 10.0 devono dare lo stesso id del run
         self.sim_activation_lambda = float(self.sim_activation_lambda)
+        literature = [getattr(self, key) for key in LITERATURE_FIELDS]
+        if self.is_literature:
+            if any(value is None for value in literature):
+                raise ValueError(f"le istanze di letteratura richiedono {LITERATURE_FIELDS}")
+            self.instance_file = self.instance_file.replace("\\", "/")
+        elif any(value is not None for value in literature):
+            raise ValueError(f"{LITERATURE_FIELDS} valgono solo con family = '{LITERATURE_FAMILY}'")
+
+    @property
+    def is_literature(self) -> bool:
+        return self.family == LITERATURE_FAMILY
 
     def instance_dict(self) -> dict:
-        return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
+        # i campi della letteratura entrano solo quando ci sono, così gli id delle istanze generate restano quelli di prima
+        return {key: value for key, value in asdict(self).items()
+                if key not in METHOD_FIELDS and not (key in LITERATURE_FIELDS and value is None)}
 
     @property
     def instance_id(self) -> str:
         # stessa istanza (generazione + variante) -> stesso id, qualunque sia il metodo
+        if self.is_literature:
+            # insieme, nome del file e variante (Task 3 della spec); k solo se diverso da quello delle campagne
+            name = os.path.basename(self.instance_file)
+            for ext in (".txt", ".dat", ".plc"):
+                name = name[:-len(ext)] if name.endswith(ext) else name
+            return f"{self.variant}_{LITERATURE_FAMILY}_{self.instance_set}_{name}" + (f"_k{self.k}" if self.k != 10 else "")
         key = json.dumps(self.instance_dict(), sort_keys=True)
         return f"{self.variant}_{self.family}_{hashlib.sha1(key.encode()).hexdigest()[:12]}"
 
@@ -116,10 +149,28 @@ class CFL_Instance_Settings:
     def run_id(self) -> str:
         # istanza + metodo: un id per ogni esecuzione dell'euristica (serve anche per riprendere una campagna interrotta)
         key = json.dumps({k: v for k, v in asdict(self).items()
-                          if not (k in DEFAULT_ONLY_FIELDS and v == DEFAULT_ONLY_FIELDS[k])}, sort_keys=True)
+                          if not (k in DEFAULT_ONLY_FIELDS and v == DEFAULT_ONLY_FIELDS[k])
+                          and not (k in LITERATURE_FIELDS and v is None)}, sort_keys=True)
         return f"{self.instance_id}_{hashlib.sha1(key.encode()).hexdigest()[:8]}"
 
+    @property
+    def instance_path(self) -> str | None:
+        return os.path.join(CODE_DIR, *self.instance_file.split("/")) if self.is_literature else None
+
     def make_environment(self) -> CFL_Environment:
+        if self.is_literature:
+            return CFL_Environment(
+                max_cluster_size=self.max_cluster_size,
+                k=self.k,
+                sim_method=(self.sim_weighting, self.sim_beta),
+                resource_weights=self.resource_weights,
+                instance_file=self.instance_path,
+                instance_format=self.instance_format,
+                partitioner=self.partitioner,
+                family=self.family,
+                sim_activation_lambda=self.sim_activation_lambda,
+                sim_activation_h=self.sim_activation_h,
+            )
         return CFL_Environment(
             grid_side=self.grid_side,
             max_cluster_size=self.max_cluster_size,
@@ -146,6 +197,28 @@ class CFL_Instance_Settings:
             sim_activation_lambda=self.sim_activation_lambda,
             sim_activation_h=self.sim_activation_h,
         )
+
+
+def literature_settings(variant: str, instance_set: str, instance_file: str, instance_format: str,
+                        max_cluster_size: int, **kw) -> CFL_Instance_Settings:
+    """
+    Impostazioni di un'istanza di letteratura: instance_file relativo a code/; kw = campi del metodo (e k). I campi
+    della griglia e del generatore restano vuoti (None): offset 0 e q = 1 sono valori veri delle istanze generate e non
+    devono comparire nelle righe di letteratura (code-reviewer, 10/12/2026).
+    """
+    return CFL_Instance_Settings(
+        variant=variant, grid_side=None, n_quadrants=None, n_clients_per_quadrant=None, n_facilities_per_quadrant=None,
+        offset=None, seed=None, max_cluster_size=max_cluster_size, generator="file", capacity_ratio=None, opening_cost_scale=None,
+        demand_range=None, capacity_range=None, family=LITERATURE_FAMILY, instance_file=instance_file,
+        instance_format=instance_format, instance_set=instance_set, **kw)
+
+
+def _file_values_sha1(path: str) -> str:
+    # impronta dei valori del file, non dei byte: git cambia i fine riga tra Windows (CRLF) e Linux (LF) e molti file
+    # Holmberg finiscono con byte nulli, quindi lo stesso file ha byte diversi sulle due macchine (code-reviewer, 10/12/2026)
+    with open(path, encoding="ascii", errors="replace") as f:
+        tokens = f.read().replace("\x00", " ").split()
+    return hashlib.sha1(" ".join(tokens).encode()).hexdigest()
 
 
 def _attr(model, name):
@@ -210,7 +283,7 @@ def _refresh_option_weights(env: CFL_Environment, client_ids) -> None:
     weighting, beta = env.sim_method
     for c in env.elements:
         if c.id in ids:
-            c.build_option_weights(weighting, beta)
+            c.build_option_weights(weighting, beta, env.cost_unit)
 
 
 def _check_feasibility(env: CFL_Environment, variant: str) -> dict:
@@ -245,6 +318,8 @@ def load_instance(instance_path: str, settings: CFL_Instance_Settings | None = N
         raise ValueError(f"Le impostazioni non corrispondono all'istanza salvata ({instance_path})")
 
     env = settings.make_environment()
+    if settings.is_literature and _file_values_sha1(settings.instance_path) != data["values_sha1"]:
+        raise ValueError(f"Il file {settings.instance_file} non è quello usato per l'istanza salvata ({instance_path})")
     if _instance_fingerprint(env) != data["fingerprint"]:
         raise ValueError(f"L'istanza rigenerata non coincide con quella salvata ({instance_path}): il generatore è cambiato?")
 
@@ -465,6 +540,9 @@ class CFL_Runner:
             "actual_capacity_ratio": total_capacity / total_demand if total_demand else None,
             "mean_opening_cost": sum(f.activation_cost for f in env.facilities) / len(env.facilities),
             "n_options_initial": sum(len(c.k_facilities) for c in env.elements),
+            # unità dei costi nella similarità e kappa_bar sulle candidate iniziali (L10 di workflow/specs/literature-instances.md)
+            "sim_cost_unit": env.cost_unit,
+            "mean_extra_cost": env.mean_extra_cost,
         }
 
 
@@ -682,6 +760,15 @@ class CFL_Runner:
 
     @staticmethod
     def _instance_data(settings: CFL_Instance_Settings, env: CFL_Environment, k_after_global: dict[int, int]) -> dict:
+        if settings.is_literature:
+            # al posto della copia dell'istanza (migliaia di righe di costi): riferimento al file e impronta dei suoi valori
+            return {
+                "settings": asdict(settings),
+                "fingerprint": _instance_fingerprint(env),
+                "instance_file": settings.instance_file,
+                "values_sha1": _file_values_sha1(settings.instance_path),
+                "k_after_global": k_after_global,
+            }
         return {
             "settings": asdict(settings),
             "fingerprint": _instance_fingerprint(env),

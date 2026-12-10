@@ -74,17 +74,32 @@ class Client:
         self.k_facilities.append(self.all_facilities[len(self.k_facilities)])
 
 
-    def build_option_weights(self, weighting: str, beta: float | None):
+    def mean_extra_cost(self) -> float:
+        # kappa_e: media su tutte le candidate attuali del costo in più rispetto alla candidata più economica (la più
+        # economica conta con 0); è la scala di "exponential" e serve a misurare l'unità dei costi (L10 di
+        # workflow/specs/literature-instances.md)
+        costs = [self.distances_to_facilities[f.id] for f in self.k_facilities]
+        if not costs:
+            return 0.0
+        c_min = min(costs)
+        return sum(c - c_min for c in costs) / len(costs)
+
+    def build_option_weights(self, weighting: str, beta: float | None, cost_unit: float = 1.0):
         raw_weights = {}
         min_dist = min((self.distances_to_facilities[f.id] for f in self.k_facilities), default=0)
 
         # "exponential_unscaled" (metodo del paper dal 25-11-2026, come in MCPA): costo = distanza in più rispetto alla facility
         # più vicina, in passi di griglia, senza scala (kappa_e = 1).
+        # cost_unit (L10 di workflow/specs/literature-instances.md): unità in cui si esprime il costo in più, solo per
+        # "exponential_unscaled". Vale 1 per le istanze generate (passo di griglia); per quelle di letteratura è scelta in
+        # modo che il costo in più medio sia quello delle istanze generate. Non tocca modelli né costi dei risultati.
         # "exponential", "inverse" (metodo precedente, resta per leggere i run vecchi): la distanza in più è divisa per la distanza
         # in più media tra le candidate del cliente (con candidate tutte equidistanti la scala è 0 e i pesi diventano uniformi)
         extra = [self.distances_to_facilities[f.id] - min_dist for f in self.k_facilities]
         if weighting == "exponential_unscaled":
-            scale = 1.0
+            if not cost_unit > 0:
+                raise ValueError(f"cost_unit deve essere > 0 (ricevuto {cost_unit})")
+            scale = cost_unit
         else:
             scale = sum(extra) / len(extra) if extra else 0.0
 

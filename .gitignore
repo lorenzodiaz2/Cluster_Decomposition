@@ -10,3 +10,6 @@ __pycache__/
 
 # Log dei lanci con nohup
 *.log
+
+# Istanze del Test Bed C (qualche GB): si scaricano con code/caps/cfl/instances/download_testbed_c.py
+/code/caps/cfl/instances/MS/TestBedC/

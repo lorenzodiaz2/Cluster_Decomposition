@@ -10,7 +10,15 @@ from caps.cfl.elements.facility import Facility
 from caps.general.general_environment import General_Environment, Quadrant, Coord
 from caps.cfl.elements.cfl_parallel import init_cfl, find_facilities_for_clients
 from utils.instance_generators import make_hotspots, sample_point_hotspot
-from utils.read_instance import read_or_instance, read_tbed1_instance
+from utils.read_instance import read_literature_instance, LITERATURE_FORMATS
+
+
+# K_REF (L10 di workflow/specs/literature-instances.md): costo in più medio per cliente (kappa_bar, in passi di griglia)
+# delle istanze generate, mediana sulle istanze della campagna A1 di SS-CFL e MS-CFL; misurato da
+# caps/cfl/scalability/cfl_cost_unit_reference.py. Sulle istanze di letteratura l'unità dei costi della similarità è
+# u = kappa_bar / COST_UNIT_REFERENCE; sulle istanze generate u = 1. Misurato il 10/12/2026 su 240 istanze A1
+# (mediana SS 2.5423, MS 2.4655; intervallo 2.20-3.23); fissato prima di ogni risultato di letteratura
+COST_UNIT_REFERENCE = 2.4980
 
 
 class CFL_Environment(General_Environment):
@@ -40,7 +48,8 @@ class CFL_Environment(General_Environment):
         demand_range: tuple[int, int] = (5, 35),
         capacity_range: tuple[float, float] = (10, 160),
         sim_activation_lambda: float = 0.0,
-        sim_activation_h: str = "linear"
+        sim_activation_h: str = "linear",
+        instance_format: str | None = None
     ):
         super().__init__(grid_side, max_cluster_size, n_quadrants, n_clients_per_quadrant, resources_capacities, offset, k,
                          reproducibility_flag, remove_rnd_nodes_flag, remove_percentage, seed, sim_method, resource_weights, instance_file,
@@ -55,8 +64,15 @@ class CFL_Environment(General_Environment):
 
         # "legacy": domanda 20, capacità resources_capacities e costo di apertura 1000 uguali per tutti (istanze della tesi)
         # "cornuejols": generatore di Cornuéjols, Sridharan e Thizy (1991) -> domande, capacità e costi eterogenei
-        if generator not in ("legacy", "cornuejols"):
+        # istanze lette da file (letteratura, workflow/specs/literature-instances.md): formato esplicito, nessun generatore
+        if instance_file is not None:
+            if instance_format not in LITERATURE_FORMATS:
+                raise ValueError(f"instance_format '{instance_format}' non supportato (usare uno tra {LITERATURE_FORMATS})")
+            if not k:
+                raise ValueError("per le istanze lette da file serve k")
+        elif generator not in ("legacy", "cornuejols"):
             raise ValueError(f"generator '{generator}' non supportato")
+        self.instance_format = instance_format
         self.generator = generator
         self.capacity_ratio = capacity_ratio            # r = capacità totale / domanda totale, imposto in ogni quadrante
         self.opening_cost_scale = opening_cost_scale    # moltiplicatore dei costi di apertura (da tarare)
@@ -71,6 +87,10 @@ class CFL_Environment(General_Environment):
             raise ValueError(f"sim_activation_h '{sim_activation_h}' non supportato (solo 'linear')")
         self.sim_activation_lambda = sim_activation_lambda
         self.sim_activation_h = sim_activation_h
+
+        # unità dei costi nella similarità (L10): 1 per le istanze generate, calcolata alla lettura per quelle da file
+        self.cost_unit = 1.0
+        self.mean_extra_cost = None      # kappa_bar dell'istanza sulle candidate iniziali
 
         self._set_environment()
 
@@ -118,9 +138,10 @@ class CFL_Environment(General_Environment):
             self._apply_cornuejols()   # prima della ricerca delle facility più vicine, che usa le capacità
 
         self._start_parallel()
+        self.mean_extra_cost = self._mean_extra_cost()
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
         for client in self.elements:
-            client.build_option_weights(weighting, beta)
+            client.build_option_weights(weighting, beta, self.cost_unit)
 
 
     def _make_client(self, quadrant: Quadrant, id_client: int) -> Client:
@@ -412,13 +433,21 @@ class CFL_Environment(General_Environment):
         return b_opt, f_slack, r_sm
 
 
+    def _mean_extra_cost(self) -> float:
+        # kappa_bar: media sui clienti di kappa_e sulle candidate attuali (qui le iniziali, prima di ogni estensione di k)
+        return sum(c.mean_extra_cost() for c in self.elements) / len(self.elements) if self.elements else 0.0
+
     def _retrieve_instance(self):
-        if self.instance_file:
-            if self.k and ("TB" in self.instance_file or "TEST_BED_C" in self.instance_file):
-                self.G, self.elements, self.facilities = read_tbed1_instance(self.instance_file, self.k)
-            else:
-                self.G, self.elements, self.facilities = read_or_instance(self.instance_file, self.k)
+        # istanze di letteratura: il formato è esplicito (prima era dedotto dal nome della cartella, e le TBED1 di SS-MS
+        # finivano nel lettore sbagliato); costi per unità di domanda in entrambi i formati (L3)
+        self.G, self.elements, self.facilities = read_literature_instance(self.instance_file, self.instance_format, self.k)
+
+        # L10: unità dei costi nella similarità, dalle candidate iniziali; i modelli usano sempre i costi originali
+        self.mean_extra_cost = self._mean_extra_cost()
+        if COST_UNIT_REFERENCE is None:
+            raise RuntimeError("COST_UNIT_REFERENCE non è ancora fissato (caps/cfl/scalability/cfl_cost_unit_reference.py)")
+        self.cost_unit = self.mean_extra_cost / COST_UNIT_REFERENCE if self.mean_extra_cost > 0 else 1.0
 
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
         for client in self.elements:
-            client.build_option_weights(weighting, beta)
+            client.build_option_weights(weighting, beta, self.cost_unit)

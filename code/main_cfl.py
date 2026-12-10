@@ -4,9 +4,10 @@ import json
 import os
 import math
 import random
+import re
 from dataclasses import replace
 
-from caps.cfl.scalability.cfl_runner import CFL_Runner, CFL_Instance_Settings
+from caps.cfl.scalability.cfl_runner import CFL_Runner, CFL_Instance_Settings, literature_settings
 from caps.cfl.scalability.cfl_stress_test import run_cfl_stress_test
 
 
@@ -423,6 +424,72 @@ def run_final(campaign: str, variant: str) -> None:
             campaign_final_ablations(variant), label_fn=lambda st: f"metodo finale ablazione {block_label_ablation(st)}")
 
 
+# ----- istanze di letteratura (workflow/specs/literature-instances.md, Task 4) -----
+# metodo finale con k = 10 e M* delle campagne, modello completo con 1800 s (se infeasible si estendono le opzioni di
+# tutti i clienti, come sempre); solo le istanze con più clienti di M* (con meno sarebbero un solo cluster). Ruolo:
+# controllo su istanze pubbliche e istanze in più per l'ISA (L1). Esecuzione come nei lotti di scala (similarità veloce,
+# risultati identici, e NodefileStart): il Test Bed C arriva a 4400 clienti.
+# SS-CFL (148): OR-Library capa/capb/capc 12, Holmberg p56-p71 16, Yang 20, TBED1 100
+# MS-CFL (242): OR-Library capa/capb/capc 12, TBED1 i500/i700/i1000/i3001500 80, Test Bed C 150 (solo MS, L6)
+OUT_LITERATURE = {"ss": "results/cfl/ss/literature", "sd": "results/cfl/sd/literature"}
+LITERATURE_DIR = "caps/cfl/instances"
+TESTBED_C_DIR = f"{LITERATURE_DIR}/MS/TestBedC"     # fuori da git: caps/cfl/instances/download_testbed_c.py
+TESTBED_C_CLASSES = ("800_4400", "1000_1000", "1000_4000", "1200_3000", "2000_2000")
+TBED1_CLASSES = {"ss": ("300", "300_1500", "500", "700", "1000"), "sd": ("300_1500", "500", "700", "1000")}
+LITERATURE_COUNTS = {"ss": {"orlib": 12, "holmberg": 16, "yang": 20, "tbed1": 100},
+                     "sd": {"orlib": 12, "tbed1": 80, "testbedC": 150}}
+
+
+def _natural_key(name: str):
+    # i300_2 prima di i300_10
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+
+def _instance_files(folder: str, keep) -> list[str]:
+    names = sorted((f for f in os.listdir(folder) if keep(f)), key=_natural_key)
+    return [f"{folder}/{f}" for f in names]
+
+
+def literature_files(variant: str, testbed_c_dir: str = TESTBED_C_DIR) -> list[tuple[str, str, str]]:
+    """(insieme, file relativo a code/, formato) delle istanze di letteratura della variante, nell'ordine di lancio."""
+    files = [("orlib", f, "orlib") for f in _instance_files(f"{LITERATURE_DIR}/SS/OR-Library_Instances",
+                                                            lambda f: re.fullmatch(r"cap[abc]\d", f))]
+    if variant == "ss":
+        files += [("holmberg", f, "orlib") for f in _instance_files(
+            f"{LITERATURE_DIR}/SS/Holmberg_Instances", lambda f: re.fullmatch(r"p\d+", f) and 56 <= int(f[1:]) <= 71)]
+        files += [("yang", f, "orlib") for f in _instance_files(f"{LITERATURE_DIR}/SS/Yang_Instances",
+                                                                lambda f: f.endswith(".dat"))]
+    for cls in TBED1_CLASSES[variant]:
+        files += [("tbed1", f, "tbed") for f in _instance_files(f"{LITERATURE_DIR}/SS-MS/data_set_{cls}",
+                                                                lambda f: f.endswith(".plc"))]
+    if variant == "sd":
+        for cls in TESTBED_C_CLASSES:
+            folder = f"{testbed_c_dir}/{cls}"
+            if os.path.isdir(folder):
+                files += [("testbedC", f, "tbed") for f in _instance_files(folder, lambda f: f.endswith(".plc"))]
+    # numero di istanze per insieme come nella spec: un file mancante (es. Test Bed C non scaricato) ferma il lotto
+    counts = {s: sum(1 for x in files if x[0] == s) for s in LITERATURE_COUNTS[variant]}
+    if counts != LITERATURE_COUNTS[variant]:
+        raise SystemExit(f"istanze di letteratura {variant}: trovate {counts}, attese {LITERATURE_COUNTS[variant]} "
+                         f"(Test Bed C: python caps/cfl/instances/download_testbed_c.py)")
+    return files
+
+
+def campaign_literature(variant: str, testbed_c_dir: str = TESTBED_C_DIR) -> list[CFL_Instance_Settings]:
+    return [literature_settings(variant, s, f, fmt, M_STAR[variant], k=K, **SIMILARITY[variant], **FINAL_METHOD)
+            for s, f, fmt in literature_files(variant, testbed_c_dir)]
+
+
+def block_label_literature(st: CFL_Instance_Settings) -> str:
+    return f"letteratura {st.instance_set} {os.path.basename(st.instance_file)}"
+
+
+def run_literature(variant: str, out_dir: str | None = None, settings_list: list | None = None) -> None:
+    # out_dir e settings_list solo per le prove locali (cartella temporanea, poche istanze)
+    run_scale_batch(out_dir or OUT_LITERATURE[variant], settings_list or campaign_literature(variant),
+                    block_label_literature)
+
+
 def block_label_B(st: CFL_Instance_Settings) -> str:
     # nome della sottofamiglia della campagna B, solo per la stampa a video
     size = "mass q=4" if st.grid_side == 2 * quadrant_side(st.variant) else "mass q=6"
@@ -439,11 +506,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Campagne CFL")
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B per SS e SD; rilanciando riprende dai run non ancora completati
     campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr", "repair_improve",
-                 "repair_final") + FINAL_CAMPAIGNS
+                 "repair_final", "literature") + FINAL_CAMPAIGNS
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr, repair_improve, "
-                             "repair_final, final_A, final_B, final_ablations, final_scale (default: A B; A, B e ablations_A usano "
-                             "il repair di prima, final_* il metodo finale)")
+                             "repair_final, final_A, final_B, final_ablations, final_scale, literature (default: A B; A, B e "
+                             "ablations_A usano il repair di prima, final_* e literature il metodo finale)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
     invalid = [c for c in args.campaign if c not in campaigns]
@@ -471,6 +538,9 @@ if __name__ == '__main__':
             # mancante non si scopre dopo tutto il lotto SS-CFL
             for variant in args.variant:
                 check_references(repair_improve_folder(variant), campaign_repair_improve(variant, final))
+    if "literature" in args.campaign:
+        for variant in args.variant:
+            literature_files(variant)   # prima di iniziare: si ferma se manca un'istanza (es. Test Bed C non scaricato)
     for variant in args.variant:
         for campaign in args.campaign:
             if campaign in FINAL_CAMPAIGNS:
@@ -491,3 +561,5 @@ if __name__ == '__main__':
                 run_repair_improve(variant)
             elif campaign == "repair_final":     # metodo finale, stesse istanze (repair-improvement.md, Task 7)
                 run_repair_improve(variant, final=True)
+            elif campaign == "literature":       # istanze di letteratura (literature-instances.md, Task 4)
+                run_literature(variant)
