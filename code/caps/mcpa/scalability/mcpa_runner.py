@@ -18,6 +18,7 @@ from caps.mcpa.solver.mcpa_heuristic_solver import MCPA_Heuristic_Solver
 from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS
 from caps.general.improvement import IMPROVE_COLUMNS
+from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS
 from utils import implementation
 
 # ultimo repair model (I6 di workflow/specs/repair-improvement.md): prima soluzione e durata della risoluzione; None
@@ -38,11 +39,13 @@ INDICATORS = [
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
-                 "improve", "repair_objective")
+                 "improve", "repair_objective", "improve_mode", "repair_budget")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; improve:
-# workflow/specs/repair-improvement.md, Task 3; repair_objective: stessa spec, Task 7)
-DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "improve": False, "repair_objective": True}
+# workflow/specs/repair-improvement.md, Task 3; repair_objective: stessa spec, Task 7; improve_mode e repair_budget:
+# workflow/specs/improvement-neighbourhoods.md, N8)
+DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "improve": False, "repair_objective": True, "improve_mode": "zone",
+                       "repair_budget": None}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times",
@@ -76,6 +79,11 @@ class MCPA_Instance_Settings:
     improve: bool = False
     # metodo finale, solo con il passo (I11 della stessa spec): repair model senza obiettivo
     repair_objective: bool = True
+    # tipo di passo: "zone" (repair-improvement.md) o "neighbourhood" (workflow/specs/improvement-neighbourhoods.md); il
+    # passo a vicinati usa M* e t* passati al runner (N5)
+    improve_mode: str = "zone"
+    # budget del ciclo del repair in secondi (N1 della stessa spec); None = nessun limite complessivo
+    repair_budget: float | None = None
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -232,7 +240,12 @@ def load_run(out_dir: str, run_id: str) -> MCPA_Environment:
 
 
 class MCPA_Runner:
-    def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True):
+    def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True,
+                 nb_max_size: float | None = None, nb_target_time: float | None = None):
+        # nb_max_size (M*) e nb_target_time (t*): servono solo ai run con improve_mode = "neighbourhood"
+        # (workflow/specs/improvement-neighbourhoods.md, N5)
+        self.nb_max_size = nb_max_size
+        self.nb_target_time = nb_target_time
         self.out_dir = out_dir
         self.instances_dir = os.path.join(out_dir, "instances")
         self.results_file = os.path.join(out_dir, "results.jsonl")   # una riga JSON per run: le colonne possono variare tra famiglie
@@ -335,6 +348,8 @@ class MCPA_Runner:
                     raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
                 if not settings.improve and not settings.repair_objective:
                     raise ValueError("repair_objective vale solo con il passo di miglioramento")
+                if settings.improve_mode != "zone" and not settings.improve:
+                    raise ValueError("improve_mode vale solo con il passo di miglioramento")
                 if not critical_resources.is_initially_feasible:
                     if settings.repair_mode == "components":   # workflow/specs/repair-components.md
                         cr = critical_resources
@@ -342,9 +357,14 @@ class MCPA_Runner:
                             env.G, env.elements, cr, scope=entities, initial_release=False))
                     elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md
                         # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
+                        # repair_budget, improve_mode: workflow/specs/improvement-neighbourhoods.md
                         repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources,
                                                               repair_mode=settings.repair_mode, improve=settings.improve,
-                                                              repair_objective=settings.repair_objective)
+                                                              repair_objective=settings.repair_objective,
+                                                              repair_budget=settings.repair_budget,
+                                                              improve_mode=settings.improve_mode,
+                                                              nb_max_size=self.nb_max_size,
+                                                              nb_target_time=self.nb_target_time)
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
@@ -353,6 +373,11 @@ class MCPA_Runner:
 
             row["T_extended_by_clusters"] = _changed_horizons(env, T_before_clusters)
             row.update(self._heuristic_columns(env, critical_resources, repair_solver))
+            # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
+            # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona
+            nb_run = settings.improve and settings.improve_mode == "neighbourhood"
+            row["nb_max_size"] = self.nb_max_size if nb_run else None
+            row["nb_target_time"] = self.nb_target_time if nb_run else None
             if settings.improve and critical_resources is not None and critical_resources.is_initially_feasible:
                 # soluzione unita già ammissibile: nel CPA il passo non costruisce nessun modello (I4, R^sh vuoto);
                 # improve_ran = False come nel CFL quando la zona è vuota
@@ -535,6 +560,9 @@ class MCPA_Runner:
             # spento (le colonne dell'ultimo repair model valgono anche senza il passo)
             **{key: None for key in IMPROVE_COLUMNS},
             **{key: None for key in REPAIR_LAST_COLUMNS},
+            # passo a vicinati e budget del repair (workflow/specs/improvement-neighbourhoods.md, N8); None altrimenti
+            **{key: None for key in NEIGHBOURHOOD_COLUMNS},
+            "repair_budget_exhausted": None,
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
 
@@ -589,8 +617,12 @@ class MCPA_Runner:
                 # modello, risoluzione) nel tempo dell'euristica; improve_ran resta None se il passo non è partito
                 # (repair non finito all'ottimo, I7)
                 info = repair_solver.improvement_columns() if getattr(repair_solver, "improve", False) else None
+                if getattr(repair_solver, "repair_budget", None) is not None:
+                    cols["repair_budget_exhausted"] = repair_solver.budget_exhausted
                 if info is not None:
                     cols.update(info)
+                    if repair_solver.improve_mode == "neighbourhood":
+                        cols.update(repair_solver.neighbourhood_columns())
                     time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
                 if repair_ub is not None and info is not None and info["improve_ran"]:
                     # gli agenti fissi possono essersi mossi: costo della soluzione finale, bound del modello del passo

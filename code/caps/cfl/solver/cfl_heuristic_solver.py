@@ -1,6 +1,6 @@
 import math
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import networkx as nx
 import gurobipy as gp
@@ -11,6 +11,7 @@ from caps.cfl.elements.facility import Facility
 from caps.cfl.solver.cfl_critical_resources import CFL_Critical_Resources
 from caps.general.general_solver import General_Solver
 from caps.general.improvement import EPS_DEMAND, Improvement_Entity, fixed_moves
+from caps.general.neighbourhood import NB_Entity
 
 
 BIG_M = 10**6
@@ -44,10 +45,17 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         repair_mode: str = "global",
         improve: bool = False,
         cluster_of: dict | None = None,
-        repair_objective: bool = True
+        repair_objective: bool = True,
+        repair_budget: float | None = None,
+        improve_mode: str = "zone",
+        nb_max_size: float | None = None,
+        nb_target_time: float | None = None
     ):
-        # repair_objective: metodo finale (I11 di workflow/specs/repair-improvement.md), vedi General_Solver
-        super().__init__(time_limit, verbose, repair_mode, improve, repair_objective)
+        # repair_objective: metodo finale (I11 di workflow/specs/repair-improvement.md), vedi General_Solver.
+        # repair_budget, improve_mode, nb_max_size, nb_target_time: workflow/specs/improvement-neighbourhoods.md, vedi
+        # General_Solver
+        super().__init__(time_limit, verbose, repair_mode, improve, repair_objective, repair_budget, improve_mode,
+                         nb_max_size, nb_target_time)
         # passo di miglioramento (workflow/specs/repair-improvement.md): serve la parte fissa di tutti i clienti, quindi
         # risorse critiche e repair su tutti i clienti (non per componenti); cluster_of = {id cliente: indice del
         # cluster}, per le facility condivise R^sh (I3)
@@ -393,6 +401,79 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
             f.is_open = now_open
         return {"improve_units_moved": moved, "improve_units_down": down,
                 "improve_activations_closed": closed, "improve_activations_opened": opened}
+
+
+    # ------------------------------------------------------------------ passo a vicinati
+    # workflow/specs/improvement-neighbourhoods.md. Entità = cliente, opzione = facility candidata, unità = unità di
+    # domanda, costo per unità = distanza (come _unit_cost), risorsa = facility con capacità e costo di apertura (N7),
+    # peso = 1 per cliente (come il limite M dei cluster, N3.5). Single source: si sposta tutta la domanda (step =
+    # domanda); multi source: quantità continua. Il modello sul vicinato è quello della parte comune.
+
+    def _nb_entities(self) -> list:
+        entities = []
+        for c in sorted(self.clients, key=lambda c: c.id):
+            options = {f.id: self._unit_cost(c, f.id) for f in c.k_facilities}
+            current = Counter({fid: q for fid, q in c.shipment_by_facility.items() if q > EPS_DEMAND})
+            missing = set(current) - set(options)
+            if missing:
+                raise ValueError(f"passo a vicinati: il cliente {c.id} spedisce da facility fuori dalle candidate "
+                                 f"{sorted(missing)}")
+            if abs(sum(current.values()) - c.demand) > 1e-6 * max(1.0, c.demand):
+                raise ValueError(f"passo a vicinati: il cliente {c.id} non ha tutta la domanda assegnata")
+            if self.SINGLE_SOURCE:
+                entities.append(NB_Entity(key=c.id, options=options, current=current, weight=1, step=c.demand))
+            else:
+                entities.append(NB_Entity(key=c.id, options=options, current=current, weight=1, step=1, divisible=True,
+                                          total=c.demand))
+        return entities
+
+    def _nb_capacity(self, resource) -> float:
+        return self.fac_by_id[resource].capacity
+
+    def _nb_is_active(self, resource) -> bool:
+        return self.fac_by_id[resource].is_open
+
+    def _nb_apply(self, assignment: dict, activations: dict) -> Counter:
+        """
+        Spedizioni dei clienti del vicinato = assegnazione del modello; facility aperte o chiuse come dice il modello
+        (una facility con spedizioni resta aperta). Unità mosse = domanda che lascia una facility; scese = parte che va
+        su una facility più vicina (abbinando le uscite più care con gli arrivi meno cari).
+        """
+        client_by_id = {c.id: c for c in self.clients}
+        changes = Counter()
+        for cid, new in assignment.items():
+            c = client_by_id[cid]
+            old = dict(c.shipment_by_facility)
+            out = sorted(((self._unit_cost(c, fid), q - new.get(fid, 0)) for fid, q in old.items()
+                          if q - new.get(fid, 0) > EPS_DEMAND), key=lambda t: -t[0])
+            inn = sorted(([self._unit_cost(c, fid), q - old.get(fid, 0)] for fid, q in new.items()
+                          if q - old.get(fid, 0) > EPS_DEMAND), key=lambda t: t[0])
+            i = 0
+            for cost, q in out:
+                changes["moved"] += q
+                while q > EPS_DEMAND and i < len(inn):
+                    take = min(q, inn[i][1])
+                    if inn[i][0] < cost:
+                        changes["down"] += take
+                    q -= take
+                    inn[i][1] -= take
+                    if inn[i][1] <= EPS_DEMAND:
+                        i += 1
+            for fid in old:
+                self.fac_by_id[fid].shipment_by_client.pop(cid, None)
+            c.shipment_by_facility.clear()
+            for fid, q in new.items():
+                c.shipment_by_facility[fid] = q
+                self.fac_by_id[fid].shipment_by_client[cid] = q
+        for fid, on in activations.items():
+            f = self.fac_by_id[fid]
+            on = on or sum(f.shipment_by_client.values()) > EPS_DEMAND
+            if f.is_open and not on:
+                changes["closed"] += 1
+            elif not f.is_open and on:
+                changes["opened"] += 1
+            f.is_open = on
+        return changes
 
 
     @abstractmethod

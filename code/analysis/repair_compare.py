@@ -76,11 +76,16 @@ def run_method(r: dict):
     Repair del run: repair_mode, oppure "improve" per il repair elastico con il passo di miglioramento, "final" per il
     metodo finale (lo stesso con il repair senza obiettivo, I11); None per le altre combinazioni con il passo (per
     esempio repair attuale + passo), che non entrano in nessun confronto. Le righe vecchie non hanno il campo
-    repair_objective: vale il default.
+    repair_objective: vale il default. Il passo a vicinati (improve_mode = "neighbourhood",
+    workflow/specs/improvement-neighbourhoods.md) è un altro metodo, "neighbourhood": le sue righe stanno nelle stesse
+    cartelle del metodo finale e non devono sostituirle (revisione del code-reviewer dell'11/12/2026); il confronto è
+    nel Task 6 della stessa spec.
     """
     if r.get("improve", False):
         if r.get("repair_mode") != "elastic":
             return None
+        if r.get("improve_mode", "zone") != "zone":
+            return "neighbourhood" if not r.get("repair_objective", True) else None
         return "improve" if r.get("repair_objective", True) else "final"
     return r.get("repair_mode", "global")
 

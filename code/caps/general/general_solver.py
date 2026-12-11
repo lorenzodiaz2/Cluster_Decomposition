@@ -1,4 +1,5 @@
 import math
+from collections import Counter
 import time
 from functools import partial
 import gurobipy as gp
@@ -6,6 +7,9 @@ from gurobipy import GRB, Model
 from abc import ABC, abstractmethod
 
 from caps.general.improvement import IMPROVE_COLUMNS, compute_zone
+from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS, Neighbourhood_Search
+
+IMPROVE_MODES = ("zone", "neighbourhood")
 
 
 class Incumbent:
@@ -41,7 +45,11 @@ class General_Solver(ABC):
         verbose: bool,
         repair_mode: str = "global",
         improve: bool = False,
-        repair_objective: bool = True
+        repair_objective: bool = True,
+        repair_budget: float | None = None,
+        improve_mode: str = "zone",
+        nb_max_size: float | None = None,
+        nb_target_time: float | None = None
     ):
         self.m = None
         self.status = None
@@ -83,16 +91,69 @@ class General_Solver(ABC):
             raise ValueError("il repair senza obiettivo vale solo con il passo di miglioramento")
         self.repair_objective = repair_objective
 
+        # budget del ciclo del repair (N1 di workflow/specs/improvement-neighbourhoods.md): con repair_budget = B secondi,
+        # tutti i repair model e i modelli elastici insieme hanno al più B secondi dall'inizio di solve(); ognuno riceve
+        # come time limit il minimo tra time_limit e il tempo che resta. Se il budget finisce senza una soluzione
+        # ammissibile il repair si ferma (stato TIME_LIMIT, budget_exhausted vero) e il run è fallito. None = nessun limite
+        # complessivo, come prima. Il passo di miglioramento non rientra in questo budget
+        if repair_budget is not None and repair_budget <= 0:
+            raise ValueError("repair_budget deve essere positivo o None")
+        self.repair_budget = repair_budget
+        self.budget_exhausted = False
+        self._solve_start = None
+
+        # tipo di passo (workflow/specs/improvement-neighbourhoods.md): "zone" = passo con la zona esatta
+        # (repair-improvement.md), "neighbourhood" = passo a vicinati (caps/general/neighbourhood.py), con tetto M* e tempo
+        # obiettivo t* dello stress test (N5) e budget del passo = time_limit (N1)
+        if improve_mode not in IMPROVE_MODES:
+            raise ValueError(f"improve_mode '{improve_mode}' non valido (ammessi: {IMPROVE_MODES})")
+        if improve_mode == "neighbourhood" and (nb_max_size is None or nb_target_time is None):
+            raise ValueError("il passo a vicinati richiede nb_max_size (M*) e nb_target_time (t*)")
+        self.improve_mode = improve_mode
+        self.nb_max_size = nb_max_size
+        self.nb_target_time = nb_target_time
+        self.nb_info: dict = {key: None for key in NEIGHBOURHOOD_COLUMNS}
+        self.nb_search = None
+
+
+    def _budget_left(self) -> float:
+        """Secondi che restano del budget del repair (infinito senza budget o prima di solve())."""
+        if self.repair_budget is None or self._solve_start is None:
+            return math.inf
+        return self.repair_budget - (time.perf_counter() - self._solve_start)
+
+    def _model_time_limit(self) -> float:
+        """Time limit del prossimo repair model o modello elastico: time_limit, ridotto al budget che resta (N1)."""
+        if self.repair_budget is None:
+            return self.time_limit                      # come prima del budget (anche time_limit = None)
+        left = max(0.0, self._budget_left())
+        return left if self.time_limit is None else min(self.time_limit, left)
+
 
     def solve(self):
+        self._solve_start = time.perf_counter()
         self._set_model()
         self._optimize_model()
+        stopped_by_budget = False
         while self.status == "INFEASIBLE":
+            if self._budget_left() <= 0:
+                stopped_by_budget = True
+                break
             changed = self._handle_infeasibility()
             if not changed:
                 break
+            if self._budget_left() <= 0:
+                stopped_by_budget = True
+                break
             self._set_model()
             self._optimize_model()
+        if self.status != "OPTIMAL" and (stopped_by_budget
+                                         or (self.status == "TIME_LIMIT" and self._budget_left() <= 0)):
+            # N1: budget finito senza una soluzione ammissibile (ciclo fermato dal budget, o ultimo modello fermato al
+            # suo time limit ridotto): il repair finisce al time limit e il run è fallito. Se il repair si ferma per un
+            # altro motivo (niente da rilasciare) lo stato resta il suo (revisione del code-reviewer dell'11/12/2026)
+            self.status = "TIME_LIMIT"
+            self.budget_exhausted = True
         self._assign_solutions()
         if not self.repair_objective and self.status == "OPTIMAL":
             # I11: senza obiettivo il repair può attivare risorse che restano senza carico (nel CFL aprire una facility non
@@ -111,7 +172,10 @@ class General_Solver(ABC):
         essere ammissibile: domanda bloccata e zona (parte comune), poi il modello finale del problema sulle entità della
         zona, con la soluzione attuale come prima soluzione (I1) e gli stessi parametri del repair model (I5). Se la zona
         è vuota non si costruisce nessun modello. Si può chiamare anche senza repair (soluzione unita ammissibile, I4).
+        Con improve_mode = "neighbourhood" esegue invece il passo a vicinati.
         """
+        if self.improve_mode == "neighbourhood":
+            return self.run_neighbourhood_improvement()
         info = self.improve_info
         start = time.perf_counter()     # improve_model_time comprende entità, zona e costruzione del modello
         entities = self._improvement_entities()
@@ -160,6 +224,66 @@ class General_Solver(ABC):
             if frozen_cost + m.ObjVal <= start_cost + 1e-6 * max(1.0, abs(start_cost)):
                 info.update(self._assign_improvement(m, entities, zone))
                 info["improve_obj"] = self._current_cost()
+
+    def run_neighbourhood_improvement(self):
+        """
+        Passo a vicinati (workflow/specs/improvement-neighbourhoods.md) sulla soluzione attuale, che deve essere
+        ammissibile. Colonne di sempre con lo stesso significato (N8): improve_model_time = tempo del passo fuori da
+        Gurobi (guadagni, vicinati, costruzione dei modelli, N9.2), improve_resolution_time = somma dei tempi dei
+        sottoproblemi, così la loro somma è il tempo del passo; improve_status = "LOCAL_OPTIMUM" o "TIME_LIMIT" (budget);
+        nessun bound. Le colonne nuove sono in nb_info.
+        """
+        info = self.improve_info
+        start = time.perf_counter()
+        start_cost = self._current_cost()
+        search = Neighbourhood_Search(self._nb_entities(), self._option_resources, self._nb_capacity,
+                                      self.nb_max_size, self.nb_target_time, budget=self.time_limit,
+                                      activation_cost=self._activation_cost_function(), is_active=self._nb_is_active,
+                                      output_flag=self.output_flag)
+        self.nb_search = search
+        if abs(search.cost() - start_cost) > 1e-6 * max(1.0, abs(start_cost)):
+            raise RuntimeError(f"passo a vicinati: costo delle entità {search.cost()} diverso dalla soluzione {start_cost}")
+        changes = Counter()
+
+        def apply(assignment, activations):
+            changes.update(self._nb_apply(assignment, activations))
+
+        final = search.run(apply)
+        total = time.perf_counter() - start
+        end_cost = self._current_cost()
+        if abs(final - end_cost) > 1e-6 * max(1.0, abs(end_cost)):
+            raise RuntimeError(f"passo a vicinati: costo del passo {final} diverso dalla soluzione assegnata {end_cost}")
+        info.update({"improve_ran": bool(search.sizes), "improve_obj_start": start_cost, "improve_obj": end_cost,
+                     "improve_status": "TIME_LIMIT" if search.stop_reason == "budget" else "LOCAL_OPTIMUM",
+                     "improve_model_time": total - search.solve_time, "improve_resolution_time": search.solve_time,
+                     "improve_time_to_best": search.time_to_best, "improve_bound": None,
+                     "improve_units_moved": changes["moved"], "improve_units_down": changes["down"],
+                     "improve_activations_closed": changes["closed"], "improve_activations_opened": changes["opened"]})
+        self.nb_info = search.columns()
+
+    def _nb_entities(self) -> list:
+        """Le entità del problema come NB_Entity (caps/general/neighbourhood.py), soluzione attuale."""
+        raise NotImplementedError
+
+    def _nb_capacity(self, resource) -> float:
+        """Capacità della risorsa."""
+        raise NotImplementedError
+
+    def _nb_is_active(self, resource) -> bool:
+        """Stato attuale di una risorsa con costo di attivazione (solo nei problemi che li hanno)."""
+        raise NotImplementedError
+
+    def _nb_apply(self, assignment: dict, activations: dict) -> Counter:
+        """
+        Porta sulle unità un sottoproblema accettato dal passo a vicinati: assegnazione {key: Counter(opzione: unità)}
+        delle entità del vicinato e attivazioni cambiate {risorsa: attiva}; ritorna i cambi: "moved" (unità che cambiano
+        opzione), "down" (unità su un'opzione che costa meno), "closed", "opened".
+        """
+        raise NotImplementedError
+
+    def neighbourhood_columns(self) -> dict:
+        """Colonne nuove del passo a vicinati (NEIGHBOURHOOD_COLUMNS); None con il passo a zona."""
+        return {key: self.nb_info.get(key) for key in NEIGHBOURHOOD_COLUMNS}
 
     def improvement_columns(self) -> dict:
         """Colonne dei risultati del passo di miglioramento (IMPROVE_COLUMNS), nello stesso ordine."""
@@ -211,7 +335,7 @@ class General_Solver(ABC):
 
     def _optimize_model(self):
         start = time.perf_counter()
-        self.m.Params.TimeLimit = self.time_limit
+        self.m.Params.TimeLimit = self._model_time_limit()
         callback = partial(add_current_sol, incumbent_obj=self.incumbent)
         n_before = len(self.incumbent.times)
         self.m._start_time = time.perf_counter()
@@ -264,7 +388,7 @@ class General_Solver(ABC):
         start = time.perf_counter()
         m = gp.Model("elastic")
         m.Params.OutputFlag = self.output_flag
-        m.Params.TimeLimit = self.time_limit
+        m.Params.TimeLimit = self._model_time_limit()
         loads, taus = self._set_elastic_model(m)
         m.setObjective(gp.quicksum(taus), GRB.MINIMIZE)
         m.optimize()

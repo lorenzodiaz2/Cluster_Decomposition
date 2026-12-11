@@ -255,7 +255,8 @@ def block_label_random(st: MCPA_Instance_Settings) -> str:
     return f"scale offset casuali {st.family_params['offset_set']} q={st.n_quadrants}"
 
 
-def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_fn, run_global: bool = True) -> None:
+def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_fn, run_global: bool = True,
+              nb_max_size: float | None = None, nb_target_time: float | None = None) -> None:
     """
     Lotti della prova di scala: similarità veloce e NodefileStart solo qui; le altre campagne restano come sono.
     run_global = False: run "solo euristica" che riusano il modello completo già risolto nella stessa cartella; se per
@@ -263,7 +264,8 @@ def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_f
     errore, che alla ripresa verrebbe saltata).
     """
     import gurobipy as gp
-    runner = MCPA_Runner(out_dir, threads=THREADS)
+    # nb_max_size, nb_target_time: solo per il passo a vicinati (workflow/specs/improvement-neighbourhoods.md)
+    runner = MCPA_Runner(out_dir, threads=THREADS, nb_max_size=nb_max_size, nb_target_time=nb_target_time)
     if not run_global:
         # serve un run di riferimento senza errori e con il file d'istanza salvato
         def usable(instance_id):
@@ -493,6 +495,87 @@ def run_final(campaign: str) -> None:
         MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, run_global=False, label_fn=label_fn)
 
 
+# ----- passo a vicinati e limite di tempo del repair (workflow/specs/improvement-neighbourhoods.md, Task 4) -----
+# metodo finale con il passo a vicinati (improve_mode = "neighbourhood") e il budget di 1800 s sul ciclo del repair (N1),
+# solo euristica, sulle istanze che hanno una riga del metodo finale (senza errori) nel momento del primo lancio: la lista
+# si salva in NB_LIST e i lanci successivi (ripresa) la riusano. Ogni lotto con le impostazioni del suo lotto originale.
+# t* (N5): tempo mediano dello stress test a M* = 140 coppie (paper/figures/results/stress_cpa.csv); tetto M* = M_STAR
+T_STAR = 3.5
+NB_METHOD = dict(FINAL_METHOD, improve_mode="neighbourhood", repair_budget=1800)
+NB_LIST = "results/mcpa/neighbourhood_list.json"
+
+
+def neighbourhood_batches():
+    # (nome, cartella, run del metodo finale, etichetta, lotto di scala)
+    return [
+        ("final_A", OUT_A, campaign_final_A(),
+         lambda st: f"vicinati {block_label_A(st)} q={st.n_quadrants} offset={st.offset}", False),
+        ("final_B", OUT_B, campaign_final_B(), lambda st: f"vicinati {block_label_B(st)}", False),
+        ("scale_random", OUT_SCALE_RANDOM, campaign_repair_improve_random(final=True),
+         lambda st: f"vicinati {block_label_random(st)}", True),
+        ("final_scale", OUT_SCALE, campaign_final_scale(), lambda st: f"vicinati {block_label_scale(st)}", True),
+        # ablazioni fuori ambito (spec, "Fuori ambito"; revisione del code-reviewer dell'11/12/2026)
+    ]
+
+
+def neighbourhood_lists():
+    """
+    Lotti del passo a vicinati: per ogni lotto del metodo finale, i run con una riga senza errori nella cartella al primo
+    lancio (lista salvata in NB_LIST, riusata ai lanci successivi), con il metodo NB_METHOD.
+    """
+    saved = None
+    if os.path.isfile(NB_LIST):
+        with open(NB_LIST, encoding="utf-8") as f:
+            saved = json.load(f)["lists"]
+    out, new = [], {}
+    for name, out_dir, settings_list, label_fn, scale in neighbourhood_batches():
+        if saved is None:
+            done = set()
+            path = os.path.join(out_dir, "results.jsonl")
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    done = {r["id"] for r in (json.loads(l) for l in f if l.strip()) if not r.get("error")}
+            new[name] = [st.run_id for st in settings_list if st.run_id in done]
+        keep = set(new[name] if saved is None else saved.get(name, []))
+        out.append((name, out_dir, [replace(st, **NB_METHOD) for st in settings_list if st.run_id in keep], label_fn,
+                    scale))
+    return out, (new if saved is None else None)
+
+
+def save_neighbourhood_list(path: str, lists: dict | None) -> None:
+    # lista salvata solo al primo lancio e dopo il controllo dei riferimenti (se manca un riferimento non si scrive nulla)
+    if lists is None:
+        return
+    from datetime import datetime
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"created": datetime.now().isoformat(timespec="seconds"), "lists": lists}, f, indent=1)
+
+
+def run_neighbourhood() -> None:
+    batches, new_lists = neighbourhood_lists()
+    for name, out_dir, settings_list, _, _ in batches:     # riferimenti controllati prima di iniziare
+        runner = MCPA_Runner(out_dir, threads=THREADS)
+
+        def usable(instance_id):
+            ref = runner.global_references.get(instance_id)
+            return (ref is not None and not ref.get("error") and not ref.get("global_error")
+                    and os.path.isfile(os.path.join(runner.instances_dir, f"{instance_id}.json.gz")))
+        missing = [st.instance_id for st in settings_list if not usable(st.instance_id)]
+        if missing:
+            raise SystemExit(f"vicinati {name}, {out_dir}: manca un run di riferimento utilizzabile per {len(missing)} "
+                             f"istanze (per esempio {missing[0]})")
+    save_neighbourhood_list(NB_LIST, new_lists)
+    for name, out_dir, settings_list, label_fn, scale in batches:
+        print(f"passo a vicinati, lotto {name}: {len(settings_list)} run")
+        if not settings_list:
+            continue
+        if scale:
+            run_scale(out_dir, settings_list, label_fn, run_global=False, nb_max_size=M_STAR, nb_target_time=T_STAR)
+        else:
+            MCPA_Runner(out_dir, threads=THREADS, nb_max_size=M_STAR, nb_target_time=T_STAR).run_all(
+                settings_list, run_global=False, label_fn=label_fn)
+
+
 def campaign_tuning() -> list[MCPA_Instance_Settings]:
     # istanze di taratura (tipo A1): 4 offset x 2 q x 3 repliche = 24, con la prima variante di similarità
     return _independent_seeds([_quadrant_settings(q, o, r, **TUNING_VARIANTS[0])
@@ -663,7 +746,8 @@ def expected_runs_A() -> list[MCPA_Instance_Settings]:
             + campaign_repair_improve_A1()
             + campaign_repair_improve_A1(final=True)
             + campaign_final_A()
-            + campaign_final_ablations())
+            + campaign_final_ablations()
+            + [replace(st, **NB_METHOD) for st in campaign_final_A()])
 
 
 def remove_unexpected_runs_A(dry_run: bool = True, out_dir: str = OUT_A):
@@ -751,12 +835,13 @@ if __name__ == '__main__':
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: tuning, tuning_similarity, A, B, ablations_A, infeasible_attempts, "
                              "scale, scale_random, scale_groups, scale_cap56, repair_components, repair_components_A1, "
-                             "repair_elastic, repair_improve, repair_final, final_A, final_B, final_ablations, final_scale "
+                             "repair_elastic, repair_improve, repair_final, final_A, final_B, final_ablations, final_scale, "
+                             "neighbourhood "
                              "(default: A B; A, B e ablations_A usano il repair di ottobre, final_* il metodo finale)")
     args = parser.parse_args()
     valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
              "scale_random", "scale_groups", "scale_cap56", "repair_components", "repair_components_A1", "repair_elastic",
-             "repair_improve", "repair_final") + FINAL_CAMPAIGNS
+             "repair_improve", "repair_final", "neighbourhood") + FINAL_CAMPAIGNS
     invalid = [c for c in args.campaign if c not in valid]
     if invalid:
         parser.error(f"campagne non valide: {invalid} (scegliere tra {', '.join(valid)})")
@@ -804,6 +889,8 @@ if __name__ == '__main__':
     for campaign in args.campaign:
         if campaign in FINAL_CAMPAIGNS:
             run_final(campaign)
+        elif campaign == "neighbourhood":    # workflow/specs/improvement-neighbourhoods.md, Task 4
+            run_neighbourhood()
         elif campaign == "A":
             MCPA_Runner(OUT_A, threads=THREADS).run_all(campaign_A(), label_fn=block_label_A)
         elif campaign == "B":

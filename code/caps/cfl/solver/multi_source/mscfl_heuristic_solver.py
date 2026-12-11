@@ -24,10 +24,14 @@ class MSCFL_Heuristic_solver(CFL_Heuristic_Solver):
         repair_mode: str = "global",
         improve: bool = False,
         cluster_of: dict | None = None,
-        repair_objective: bool = True
+        repair_objective: bool = True,
+        repair_budget: float | None = None,
+        improve_mode: str = "zone",
+        nb_max_size: float | None = None,
+        nb_target_time: float | None = None
     ):
         super().__init__(G, clients, facilities, critical_resources, time_limit, verbose, scope, initial_release, repair_mode,
-                         improve, cluster_of, repair_objective)
+                         improve, cluster_of, repair_objective, repair_budget, improve_mode, nb_max_size, nb_target_time)
 
 
     def _set_variables(self):

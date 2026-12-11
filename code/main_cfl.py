@@ -290,7 +290,8 @@ def check_references(out_dir: str, settings_list: list[CFL_Instance_Settings], r
 
 
 def run_scale_batch(out_dir: str, settings_list: list[CFL_Instance_Settings], label_fn, run_global: bool = True,
-                    fast_similarity: bool = True, nodefile: bool = True) -> None:
+                    fast_similarity: bool = True, nodefile: bool = True, nb_max_size: float | None = None,
+                    nb_target_time: float | None = None) -> None:
     """
     Lotti della prova di scala e del pilota: similarità veloce e NodefileStart solo qui; le altre campagne restano come
     sono. run_global = False: run "solo euristica" che riusano il modello completo già risolto nella stessa cartella; se
@@ -299,7 +300,8 @@ def run_scale_batch(out_dir: str, settings_list: list[CFL_Instance_Settings], la
     """
     import gurobipy as gp
     from utils import implementation
-    runner = CFL_Runner(out_dir, threads=THREADS)
+    # nb_max_size, nb_target_time: solo per il passo a vicinati (workflow/specs/improvement-neighbourhoods.md)
+    runner = CFL_Runner(out_dir, threads=THREADS, nb_max_size=nb_max_size, nb_target_time=nb_target_time)
     if not run_global:
         check_references(out_dir, settings_list, runner)
     implementation.configure(fast_similarity=fast_similarity)
@@ -480,6 +482,93 @@ def campaign_literature(variant: str, testbed_c_dir: str = TESTBED_C_DIR) -> lis
             for s, f, fmt in literature_files(variant, testbed_c_dir)]
 
 
+# ----- passo a vicinati e limite di tempo del repair (workflow/specs/improvement-neighbourhoods.md, Task 4) -----
+# metodo finale con il passo a vicinati (improve_mode = "neighbourhood") e il budget di 1800 s sul ciclo del repair (N1),
+# solo euristica, sulle istanze che hanno una riga del metodo finale (senza errori) nel momento del primo lancio della
+# variante: la lista si salva in NB_LIST[variante] e i lanci successivi (ripresa) la riusano. Ogni lotto con le
+# impostazioni del suo lotto originale. t* (N5): tempo mediano dello stress test a M* (paper/figures/results/stress_ss.csv
+# a 150 clienti, stress_ms.csv a 400); tetto M* = M_STAR
+T_STAR = {"ss": 2.2, "sd": 3.9}
+NB_METHOD = dict(FINAL_METHOD, improve_mode="neighbourhood", repair_budget=1800)
+NB_LIST = {"ss": "results/cfl/ss/neighbourhood_list.json", "sd": "results/cfl/sd/neighbourhood_list.json"}
+
+
+def _done_ids(out_dir: str) -> set:
+    path = os.path.join(out_dir, "results.jsonl")
+    if not os.path.isfile(path):
+        return set()
+    with open(path, encoding="utf-8") as f:
+        return {r["id"] for r in (json.loads(l) for l in f if l.strip()) if not r.get("error")}
+
+
+def neighbourhood_batches(variant: str):
+    # (nome, cartella, run del metodo finale, etichetta, tipo di lotto: "campaign", "scale" o "literature")
+    batches = [
+        ("final_A", OUT_A[variant], campaign_final_A(variant), lambda st: f"vicinati {block_label_A(st)}", "campaign"),
+        ("final_B", OUT_B[variant], campaign_final_B(variant), lambda st: f"vicinati {block_label_B(st)}", "campaign"),
+        ("final_scale_random", OUT_SCALE_RANDOM[variant], campaign_final_scale_random(variant),
+         lambda st: f"vicinati {block_label_random(st)}", "scale"),
+        ("final_scale", OUT_SCALE[variant], campaign_final_scale(variant),
+         lambda st: f"vicinati {block_label_scale(st)}", "scale"),
+        # ablazioni fuori ambito (spec, "Fuori ambito"; revisione del code-reviewer dell'11/12/2026)
+    ]
+    # letteratura solo se il suo lotto ha già righe (l'elenco dei file richiede le istanze sulla macchina)
+    if _done_ids(OUT_LITERATURE[variant]):
+        batches.append(("literature", OUT_LITERATURE[variant], campaign_literature(variant),
+                        lambda st: f"vicinati {block_label_literature(st)}", "literature"))
+    return batches
+
+
+def neighbourhood_lists(variant: str):
+    """
+    Lotti del passo a vicinati della variante: per ogni lotto del metodo finale, i run con una riga senza errori nella
+    cartella al primo lancio (lista salvata in NB_LIST, riusata ai lanci successivi), con il metodo NB_METHOD.
+    """
+    saved = None
+    if os.path.isfile(NB_LIST[variant]):
+        with open(NB_LIST[variant], encoding="utf-8") as f:
+            saved = json.load(f)["lists"]
+    out, new = [], {}
+    for name, out_dir, settings_list, label_fn, kind in neighbourhood_batches(variant):
+        if saved is None:
+            done = _done_ids(out_dir)
+            new[name] = [st.run_id for st in settings_list if st.run_id in done]
+        keep = set(new[name] if saved is None else saved.get(name, []))
+        out.append((name, out_dir, [replace(st, **NB_METHOD) for st in settings_list if st.run_id in keep], label_fn,
+                    kind))
+    return out, (new if saved is None else None)
+
+
+def save_neighbourhood_list(path: str, lists: dict | None) -> None:
+    # lista salvata solo al primo lancio e dopo il controllo dei riferimenti (se manca un riferimento non si scrive nulla)
+    if lists is None:
+        return
+    from datetime import datetime
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"created": datetime.now().isoformat(timespec="seconds"), "lists": lists}, f, indent=1)
+
+
+def run_neighbourhood(variants: list[str]) -> None:
+    lists = {v: neighbourhood_lists(v) for v in variants}
+    batches = {v: lists[v][0] for v in variants}
+    for v in variants:                              # riferimenti di tutte le varianti controllati prima di iniziare
+        for name, out_dir, settings_list, _, _ in batches[v]:
+            if settings_list:
+                check_references(out_dir, settings_list)
+    for v in variants:
+        save_neighbourhood_list(NB_LIST[v], lists[v][1])
+    for v in variants:
+        nb = dict(nb_max_size=M_STAR[v], nb_target_time=T_STAR[v])
+        for name, out_dir, settings_list, label_fn, kind in batches[v]:
+            print(f"passo a vicinati, {v}, lotto {name}: {len(settings_list)} run")
+            if not settings_list:
+                continue
+            if kind == "campaign":
+                CFL_Runner(out_dir, threads=THREADS, **nb).run_all(settings_list, run_global=False, label_fn=label_fn)
+            else:   # scala e letteratura: similarità veloce e NodefileStart come nei loro lotti
+                run_scale_batch(out_dir, settings_list, label_fn, run_global=False, **nb)
+
+
 def block_label_literature(st: CFL_Instance_Settings) -> str:
     return f"letteratura {st.instance_set} {os.path.basename(st.instance_file)}"
 
@@ -506,10 +595,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Campagne CFL")
     # senza argomenti (es. pulsante Run di PyCharm) lancia A e B per SS e SD; rilanciando riprende dai run non ancora completati
     campaigns = ("A", "B", "ablations_A", "scale", "scale_random", "pilot_fr", "repair_improve",
-                 "repair_final", "literature") + FINAL_CAMPAIGNS
+                 "repair_final", "literature", "neighbourhood") + FINAL_CAMPAIGNS
     parser.add_argument("campaign", nargs="*", default=["A", "B"],
                         help="campagne da lanciare: A, B, ablations_A, scale, scale_random, pilot_fr, repair_improve, "
-                             "repair_final, final_A, final_B, final_ablations, final_scale, literature (default: A B; A, B e "
+                             "repair_final, final_A, final_B, final_ablations, final_scale, literature, neighbourhood "
+                             "(default: A B; A, B e "
                              "ablations_A usano il repair di prima, final_* e literature il metodo finale)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
@@ -541,6 +631,12 @@ if __name__ == '__main__':
     if "literature" in args.campaign:
         for variant in args.variant:
             literature_files(variant)   # prima di iniziare: si ferma se manca un'istanza (es. Test Bed C non scaricato)
+    if "neighbourhood" in args.campaign:
+        # passo a vicinati (workflow/specs/improvement-neighbourhoods.md, Task 4): tutte le varianti, poi ci si ferma
+        if len(args.campaign) > 1:
+            parser.error("neighbourhood si lancia da solo")
+        run_neighbourhood(args.variant)
+        raise SystemExit(0)
     for variant in args.variant:
         for campaign in args.campaign:
             if campaign in FINAL_CAMPAIGNS:

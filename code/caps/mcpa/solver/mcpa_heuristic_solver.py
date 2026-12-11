@@ -8,6 +8,7 @@ from caps.mcpa.elements.pair import OD_Pair
 from caps.mcpa.elements.path import Path
 from caps.general.general_solver import General_Solver
 from caps.general.improvement import Improvement_Entity
+from caps.general.neighbourhood import NB_Entity
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 
 
@@ -25,13 +26,20 @@ class MCPA_Heuristic_Solver(General_Solver):
         initial_release: bool = True,
         repair_mode: str = "global",
         improve: bool = False,
-        repair_objective: bool = True
+        repair_objective: bool = True,
+        repair_budget: float | None = None,
+        improve_mode: str = "zone",
+        nb_max_size: float | None = None,
+        nb_target_time: float | None = None
     ):
         # improve: passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); serve il repair.
-        # repair_objective: metodo finale (I11 della stessa spec), vedi General_Solver
+        # repair_objective: metodo finale (I11 della stessa spec), vedi General_Solver.
+        # repair_budget, improve_mode, nb_max_size, nb_target_time: workflow/specs/improvement-neighbourhoods.md, vedi
+        # General_Solver
         if improve and critical_resources is None:
             raise ValueError("il passo di miglioramento richiede le risorse critiche del repair")
-        super().__init__(time_limit, verbose, repair_mode, improve, repair_objective)
+        super().__init__(time_limit, verbose, repair_mode, improve, repair_objective, repair_budget, improve_mode,
+                         nb_max_size, nb_target_time)
         # repair per componenti (caps/general/component_repair.py): scope = coppie OD della componente, il modello contiene
         # solo quelle; initial_release = False perché il rilascio lo gestisce il repair per componenti. Con i valori di
         # default è il repair di sempre
@@ -311,3 +319,58 @@ class MCPA_Heuristic_Solver(General_Solver):
                 take(a, visits)
         return {"improve_units_moved": moved, "improve_units_down": down,
                 "improve_activations_closed": 0, "improve_activations_opened": 0}
+
+    # ------------------------------------------------------------------ passo a vicinati
+    # workflow/specs/improvement-neighbourhoods.md. Entità = coppia OD, opzione = cammino candidato (tupla delle visite),
+    # unità = agente (step 1), costo = ritardo, risorse = coppie (nodo, tempo), peso = numero di agenti (come il limite M
+    # dei cluster, N3.5); nessun costo di attivazione. Il modello sul vicinato è quello di default della parte comune.
+
+    def _nb_entities(self) -> list:
+        entities = []
+        self._nb_od = {}
+        for od in sorted(self.od_pairs, key=lambda od: od.id):
+            sp = self.SP[od.src, od.dst]
+            options = {}
+            for p in od.all_paths:
+                visits = tuple(p.visits)
+                if visits not in options:
+                    options[visits] = len(visits) - sp
+            current = Counter(tuple(a.path.visits) for a in od.agents)
+            for visits in current:
+                # un cammino attuale fuori dai candidati resta un'opzione: la soluzione attuale deve essere ammissibile
+                options.setdefault(visits, len(visits) - sp)
+            entities.append(NB_Entity(key=od.id, options=options, current=current, weight=len(od.agents), step=1))
+            self._nb_od[od.id] = od
+        return entities
+
+    def _nb_capacity(self, resource) -> float:
+        return self.G.nodes[resource[0]]["capacity"]
+
+    def _nb_apply(self, assignment: dict, activations: dict) -> Counter:
+        """
+        Assegnazione accettata: per ogni coppia OD quanti agenti su ogni cammino. Gli agenti restano sul loro cammino se
+        ha ancora posti (ordine per id, N9.4); gli altri prendono i posti rimasti, dal cammino meno caro.
+        """
+        changes = Counter()
+        for key, counts in assignment.items():
+            od = self._nb_od[key]
+            sp = self.SP[od.src, od.dst]
+            slots = Counter(counts)
+            if sum(slots.values()) != len(od.agents):
+                raise RuntimeError(f"coppia OD {key}: {sum(slots.values())} posti per {len(od.agents)} agenti")
+            pending = []
+            for a in sorted(od.agents, key=lambda a: a.id):
+                visits = tuple(a.path.visits)
+                if slots[visits] > 0:
+                    slots[visits] -= 1
+                else:
+                    pending.append(a)
+            order = {o: i for i, o in enumerate(counts)}
+            free = sorted((o for o, n in slots.items() for _ in range(n)), key=lambda o: (len(o) - sp, order[o]))
+            for a, visits in zip(pending, free):
+                delay = len(visits) - sp
+                changes["moved"] += 1
+                changes["down"] += delay < a.delay
+                a.path = Path(list(visits))
+                a.delay = delay
+        return changes

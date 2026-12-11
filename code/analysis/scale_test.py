@@ -168,9 +168,12 @@ def fmt(v, spec):
 
 def step_kind(r: dict) -> str:
     """Passo di miglioramento del run: "false" (senza), "true" (con), "final" (metodo finale: repair senza obiettivo,
-    I11 di workflow/specs/repair-improvement.md). Le righe vecchie non hanno i campi: valgono i default."""
+    I11 di workflow/specs/repair-improvement.md), "neighbourhood" (metodo finale con il passo a vicinati e il budget del
+    repair, workflow/specs/improvement-neighbourhoods.md). Le righe vecchie non hanno i campi: valgono i default."""
     if not r.get("improve", False):
         return "false"
+    if r.get("improve_mode", "zone") != "zone":
+        return "neighbourhood"
     return "true" if r.get("repair_objective", True) else "final"
 
 
@@ -183,9 +186,10 @@ def main():
     parser.add_argument("--repair-mode", default="global",
                         help="repair da analizzare: global (attuale, default), components o all; le righe senza il campo "
                              "sono del repair attuale")
-    parser.add_argument("--improve", default="false", choices=("false", "true", "final", "all"),
+    parser.add_argument("--improve", default="false", choices=("false", "true", "final", "neighbourhood", "all"),
                         help="passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md): false (senza, "
-                             "default), true (con), final (metodo finale: repair senza obiettivo, Task 7) o all; le "
+                             "default), true (con), final (metodo finale: repair senza obiettivo, Task 7), neighbourhood "
+                             "(passo a vicinati, workflow/specs/improvement-neighbourhoods.md) o all; le "
                              "righe senza il campo sono senza passo")
     parser.add_argument("--sim-lambda", default="0",
                         help="peso λ del termine cooperativo nella similarità (CFL, workflow/specs/similarity-activation.md): "

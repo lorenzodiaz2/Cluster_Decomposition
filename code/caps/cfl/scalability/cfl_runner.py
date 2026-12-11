@@ -21,6 +21,7 @@ from caps.cfl.solver.multi_source.mscfl_critical_resources import MSCFL_Critical
 from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS
 from caps.general.improvement import IMPROVE_COLUMNS
+from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS
 from utils import implementation
 
 # ultimo repair model (I6 di workflow/specs/repair-improvement.md): prima soluzione e durata della risoluzione; None
@@ -41,13 +42,14 @@ INDICATORS = [
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
-                 "sim_activation_lambda", "sim_activation_h", "improve", "repair_objective")
+                 "sim_activation_lambda", "sim_activation_h", "improve", "repair_objective", "improve_mode",
+                 "repair_budget")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; sim_activation_*:
 # workflow/specs/similarity-activation.md, Task 1; improve: workflow/specs/repair-improvement.md, Task 3;
-# repair_objective: stessa spec, Task 7)
+# repair_objective: stessa spec, Task 7; improve_mode e repair_budget: workflow/specs/improvement-neighbourhoods.md, N8)
 DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear", "improve": False,
-                       "repair_objective": True}
+                       "repair_objective": True, "improve_mode": "zone", "repair_budget": None}
 # campi d'istanza aggiunti per le istanze di letteratura (workflow/specs/literature-instances.md, Task 3): vuoti nelle
 # istanze generate, dove non entrano né nell'id dell'istanza né in quello del run (gli id già fatti non cambiano)
 LITERATURE_FIELDS = ("instance_file", "instance_format", "instance_set")
@@ -99,6 +101,11 @@ class CFL_Instance_Settings:
     improve: bool = False
     # metodo finale, solo con il passo (I11 della stessa spec): repair model senza obiettivo
     repair_objective: bool = True
+    # tipo di passo: "zone" (repair-improvement.md) o "neighbourhood" (workflow/specs/improvement-neighbourhoods.md); il
+    # passo a vicinati usa M* e t* passati al runner (N5)
+    improve_mode: str = "zone"
+    # budget del ciclo del repair in secondi (N1 della stessa spec); None = nessun limite complessivo
+    repair_budget: float | None = None
     # istanze di letteratura (family = "literature", workflow/specs/literature-instances.md): file relativo a code/ con
     # "/", formato del lettore ("orlib" o "tbed") e nome dell'insieme (es. "orlib", "holmberg", "yang", "tbed1",
     # "testbedC"); i campi della griglia e del generatore non si usano. Si costruiscono con literature_settings
@@ -341,7 +348,12 @@ def load_run(out_dir: str, run_id: str) -> CFL_Environment:
 
 
 class CFL_Runner:
-    def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True):
+    def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True,
+                 nb_max_size: float | None = None, nb_target_time: float | None = None):
+        # nb_max_size (M*) e nb_target_time (t*) della variante: servono solo ai run con improve_mode = "neighbourhood"
+        # (workflow/specs/improvement-neighbourhoods.md, N5)
+        self.nb_max_size = nb_max_size
+        self.nb_target_time = nb_target_time
         self.out_dir = out_dir
         self.instances_dir = os.path.join(out_dir, "instances")
         self.results_file = os.path.join(out_dir, "results.jsonl")   # una riga JSON per run: le colonne possono variare tra famiglie
@@ -449,6 +461,10 @@ class CFL_Runner:
                     raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
                 if not settings.improve and not settings.repair_objective:
                     raise ValueError("repair_objective vale solo con il passo di miglioramento")
+                if settings.improve_mode != "zone" and not settings.improve:
+                    raise ValueError("improve_mode vale solo con il passo di miglioramento")
+                nb = dict(improve_mode=settings.improve_mode, nb_max_size=self.nb_max_size,
+                          nb_target_time=self.nb_target_time)
                 # cluster di ogni cliente, per le facility condivise R^sh del passo di miglioramento (I3)
                 cluster_of = ({c.id: idx for idx, cluster in enumerate(env.clusters) for c in cluster.elements}
                               if settings.improve else None)
@@ -463,9 +479,11 @@ class CFL_Runner:
                             after_release=helper._close_empty_facilities)
                     elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md (E8)
                         # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
+                        # repair_budget, improve_mode: workflow/specs/improvement-neighbourhoods.md
                         repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources,
                                                repair_mode=settings.repair_mode, improve=settings.improve,
-                                               cluster_of=cluster_of, repair_objective=settings.repair_objective)
+                                               cluster_of=cluster_of, repair_objective=settings.repair_objective,
+                                               repair_budget=settings.repair_budget, **nb)
                     else:
                         raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
                     repair_solver.solve()
@@ -473,11 +491,16 @@ class CFL_Runner:
                     # soluzione unita già ammissibile (I4): passo senza repair, che costruisce un modello solo se ci sono
                     # facility condivise da più cluster (altrimenti la zona è vuota e la soluzione unita resta)
                     improve_solver = Solver(env.G, env.elements, env.facilities, critical_resources, improve=True,
-                                            cluster_of=cluster_of)
+                                            cluster_of=cluster_of, **nb)
                     improve_solver.run_improvement()
 
             row["k_extended_by_clusters"] = _changed_k(env, k_before_clusters)
             row.update(self._heuristic_columns(env, settings.variant, critical_resources, repair_solver, improve_solver))
+            # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
+            # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona
+            nb_run = settings.improve and settings.improve_mode == "neighbourhood"
+            row["nb_max_size"] = self.nb_max_size if nb_run else None
+            row["nb_target_time"] = self.nb_target_time if nb_run else None
             row.update(self._comparison_columns(row, incumbent_rows))
 
         except Exception:
@@ -657,6 +680,9 @@ class CFL_Runner:
             # spento (le colonne dell'ultimo repair model valgono anche senza il passo)
             **{key: None for key in IMPROVE_COLUMNS},
             **{key: None for key in REPAIR_LAST_COLUMNS},
+            # passo a vicinati e budget del repair (workflow/specs/improvement-neighbourhoods.md, N8); None altrimenti
+            **{key: None for key in NEIGHBOURHOOD_COLUMNS},
+            "repair_budget_exhausted": None,
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
         improve_bound, improve_solved = None, False
@@ -704,6 +730,8 @@ class CFL_Runner:
                     if repair_solver.resolution_times:
                         cols["repair_last_first_solution_time"] = repair_solver.first_solution_times[-1]
                         cols["repair_last_resolution_time"] = repair_solver.resolution_times[-1]
+                    if repair_solver.repair_budget is not None:
+                        cols["repair_budget_exhausted"] = repair_solver.budget_exhausted
 
             # passo di miglioramento (workflow/specs/repair-improvement.md, I6): colonne e tempo (entità, zona, modello,
             # risoluzione) nel tempo dell'euristica; improve_ran resta None se il passo non è partito (repair non finito
@@ -712,6 +740,8 @@ class CFL_Runner:
             info = step.improvement_columns() if getattr(step, "improve", False) else None
             if info is not None and info["improve_ran"] is not None:
                 cols.update(info)
+                if step.improve_mode == "neighbourhood":
+                    cols.update(step.neighbourhood_columns())
                 time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
                 improve_bound = info["improve_bound"]
                 improve_solved = bool(info["improve_ran"])
