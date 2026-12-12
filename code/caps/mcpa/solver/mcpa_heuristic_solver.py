@@ -14,6 +14,12 @@ from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 
 class MCPA_Heuristic_Solver(General_Solver):
     INTEGRAL_LOADS = True   # agenti interi: carichi interi (repair elastico)
+    # passo a finestre (W6 di workflow/specs/improvement-neighbourhoods.md): ritardo del repair per agente e agenti
+    # bloccati, fissati da _improvement_snapshot; None con il passo a zona (allora valgono la soluzione attuale e la regola
+    # di sempre)
+    _imp_ref_delay = None
+    _imp_blocked_ids = None
+    _imp_outside = None     # (carico, costo, coppie della zona) della parte fuori dalla zona, fissata all'inizio del passo
 
     def __init__(
         self,
@@ -220,16 +226,28 @@ class MCPA_Heuristic_Solver(General_Solver):
 
         frozen_load = Counter()
         frozen_cost = 0
+        outside_load = {}
+        ods = sorted(self.od_pairs, key=lambda od: od.id)
+        if zone.window and self._imp_outside is not None:
+            # passo a finestre: il carico delle coppie fuori dalla zona è fisso per tutto il passo e si calcola una volta
+            # (_improvement_snapshot); qui si scorrono solo le coppie della zona (revisione del code-reviewer del
+            # 12/12/2026)
+            outside_load, outside_cost, ods = self._imp_outside
+            frozen_cost = outside_cost
         self._imp_agents = {}                       # id coppia OD -> agenti nel modello, ordinati per id (I9)
-        for od in sorted(self.od_pairs, key=lambda od: od.id):
+        for od in ods:
             blocked = zone.blocked.get(od.id)
             model_agents = []
             for a in sorted(od.agents, key=lambda a: a.id):
                 visits = tuple(a.path.visits)
-                frozen = (od.id not in in_zone
-                          or (a not in released and blocked is not None and visits == blocked[0]))
+                if self._imp_blocked_ids is not None:
+                    # passo a finestre: bloccati = gli agenti bloccati nella soluzione del repair (W6)
+                    is_blocked = a.id in self._imp_blocked_ids
+                else:
+                    is_blocked = a not in released and blocked is not None and visits == blocked[0]
+                frozen = od.id not in in_zone or is_blocked
                 if frozen:
-                    if a in released:
+                    if a in released and not zone.window:
                         raise RuntimeError(f"agente rilasciato {a.id} fuori dalla zona del passo di miglioramento")
                     frozen_cost += a.delay
                     for t, v in enumerate(visits):
@@ -239,7 +257,7 @@ class MCPA_Heuristic_Solver(General_Solver):
             if od.id in in_zone:
                 self._imp_agents[od.id] = model_agents
 
-        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0)
+        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0) - outside_load.get(r, 0)
         self._imp_vars = {}                         # id coppia OD -> [(cammino, ritardo, variabile)]
         users = defaultdict(list)                   # (nodo, tempo) -> variabili che lo usano
         for key in zone.entities:
@@ -274,8 +292,13 @@ class MCPA_Heuristic_Solver(General_Solver):
         restano sul loro cammino se ha ancora posti; gli altri fissi, ordinati per ritardo attuale, prendono in ordine i
         posti più economici rimasti (il vincolo "non pagare di più" garantisce che nessuno paga di più); i rilasciati
         restano dove sono se c'è posto, altrimenti prendono i posti che restano.
+        Passo a finestre (W6): la regola vale rispetto al ritardo del repair; se tenere gli agenti fissi sul loro cammino
+        non basta a rispettarla, gli agenti fissi si riassegnano tutti, dal ritardo del repair più basso ai posti più
+        economici (le soglie garantiscono che basta).
         """
         released = self.critical_resources.released_units
+        ref = self._imp_ref_delay
+        limit = (lambda a: a.delay) if ref is None else (lambda a: ref[a.id])
         moved = down = 0
         for key, opts in self._imp_vars.items():
             order = {o: i for i, (o, _, _) in enumerate(opts)}
@@ -291,21 +314,36 @@ class MCPA_Heuristic_Solver(General_Solver):
                 a.path = Path(list(visits))
                 a.delay = cost[visits]
 
-            pending = []
+            def plan_fixed(keep_current):
+                # posti degli agenti fissi: {agente: cammino} e posti che restano; None se la regola non vale
+                left = Counter(slots)
+                plan, pending = {}, []
+                for a in fixed:
+                    visits = tuple(a.path.visits)
+                    if keep_current and left[visits] > 0:
+                        left[visits] -= 1
+                        plan[a] = visits
+                    else:
+                        pending.append(a)
+                free = sorted((o for o, n in left.items() for _ in range(n)), key=lambda o: (cost[o], order[o]))
+                for a in sorted(pending, key=lambda a: (limit(a), a.id)):
+                    visits = free.pop(0)
+                    if cost[visits] > limit(a):
+                        return None, None
+                    plan[a] = visits
+                return plan, free
+
+            plan, free = plan_fixed(True)
+            if plan is None and ref is not None:
+                plan, free = plan_fixed(False)
+            if plan is None:
+                raise RuntimeError(f"coppia OD {key}: un agente fisso pagherebbe più di prima (regola violata)")
             for a in fixed:
-                visits = tuple(a.path.visits)
-                if slots[visits] > 0:
-                    slots[visits] -= 1
-                else:
-                    pending.append(a)
-            free = sorted((o for o, n in slots.items() for _ in range(n)), key=lambda o: (cost[o], order[o]))
-            for a in sorted(pending, key=lambda a: (a.delay, a.id)):
-                visits = free.pop(0)
-                if cost[visits] > a.delay:
-                    raise RuntimeError(f"agente fisso {a.id}: ritardo {a.delay} -> {cost[visits]} (regola violata)")
-                down += cost[visits] < a.delay
-                moved += 1
-                take(a, visits)
+                visits = plan[a]
+                if visits != tuple(a.path.visits):
+                    down += cost[visits] < a.delay
+                    moved += 1
+                    take(a, visits)
             slots = Counter(free)
             pending = []
             for a in rel:
@@ -317,6 +355,68 @@ class MCPA_Heuristic_Solver(General_Solver):
             free = sorted((o for o, n in slots.items() for _ in range(n)), key=lambda o: (cost[o], order[o]))
             for a, visits in zip(pending, free):
                 take(a, visits)
+        return {"improve_units_moved": moved, "improve_units_down": down,
+                "improve_activations_closed": 0, "improve_activations_opened": 0}
+
+    # ------------------------------------------------------------------ passo a finestre
+    # workflow/specs/improvement-neighbourhoods.md, revisione del 12/12/2026. Peso = agenti (come il limite M dei
+    # cluster); il modello su una finestra è _set_improvement_model con la zona ristretta.
+
+    def _entity_weight(self, entity) -> float:
+        return sum(entity.fixed.values()) + entity.released
+
+    def _improvement_snapshot(self, entities, zone):
+        released = self.critical_resources.released_units
+        self._imp_ref_delay = {a.id: a.delay for a in self.A}
+        blocked_ids = set()
+        for od in self.od_pairs:
+            blocked = zone.blocked.get(od.id)
+            if blocked is None:
+                continue
+            ids = {a.id for a in od.agents if a not in released and tuple(a.path.visits) == blocked[0]}
+            if len(ids) != blocked[1]:
+                raise RuntimeError(f"coppia OD {od.id}: {len(ids)} agenti bloccati invece di {blocked[1]}")
+            blocked_ids |= ids
+        self._imp_blocked_ids = blocked_ids
+        # carico e costo delle coppie fuori dalla zona (ferme per tutto il passo) e coppie della zona, in ordine di id
+        in_zone = set(zone.entities)
+        load, cost, zone_ods = Counter(), 0, []
+        for od in sorted(self.od_pairs, key=lambda od: od.id):
+            if od.id in in_zone:
+                zone_ods.append(od)
+                continue
+            for a in od.agents:
+                if a in released:
+                    raise RuntimeError(f"agente rilasciato {a.id} fuori dalla zona del passo di miglioramento")
+                cost += a.delay
+                for t, v in enumerate(a.path.visits):
+                    load[v, t] += 1
+        self._imp_outside = (load, cost, zone_ods)
+        return {a.id: tuple(a.path.visits) for a in self.A}
+
+    def _window_state(self, entities, zone):
+        # cammini e ritardi degli agenti delle coppie della finestra, per tornare indietro (N9.3)
+        ods = {od.id: od for od in self.od_pairs}
+        return [(a, a.path, a.delay) for key in zone.entities for a in ods[key].agents]
+
+    def _window_restore(self, state) -> None:
+        for a, path, delay in state:
+            a.path = path
+            a.delay = delay
+
+    def _improvement_moves(self, entities, zone, snapshot) -> dict:
+        # agenti fissi (non rilasciati) che hanno cambiato cammino e quelli scesi a un ritardo minore, rispetto al repair
+        released = self.critical_resources.released_units
+        moved = down = 0
+        for a in self.A:
+            if a in released:
+                continue
+            if tuple(a.path.visits) != snapshot[a.id]:
+                moved += 1
+                if a.delay > self._imp_ref_delay[a.id]:
+                    raise RuntimeError(f"agente fisso {a.id}: ritardo {self._imp_ref_delay[a.id]} -> {a.delay} "
+                                       f"(regola violata)")
+                down += a.delay < self._imp_ref_delay[a.id]
         return {"improve_units_moved": moved, "improve_units_down": down,
                 "improve_activations_closed": 0, "improve_activations_opened": 0}
 

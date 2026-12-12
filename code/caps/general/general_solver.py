@@ -8,8 +8,16 @@ from abc import ABC, abstractmethod
 
 from caps.general.improvement import IMPROVE_COLUMNS, compute_zone
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS, Neighbourhood_Search
+from caps.general.window import WINDOW_COLUMNS, Window_Plan, restrict_zone
 
-IMPROVE_MODES = ("zone", "neighbourhood")
+IMPROVE_MODES = ("zone", "neighbourhood", "window")
+# passo a finestre (W3 di workflow/specs/improvement-neighbourhoods.md): limite per finestra = WINDOW_TL_FACTOR * t*;
+# la dimensione si dimezza sopra WINDOW_SLOW * t* e raddoppia sotto WINDOW_FAST * t*
+WINDOW_TL_FACTOR = 10
+WINDOW_SLOW = 2
+WINDOW_FAST = 0.5
+# miglioramento che conta per l'arresto (W4): calo del costo oltre questa frazione
+WINDOW_IMPROVE_TOL = 1e-6
 
 
 class Incumbent:
@@ -104,15 +112,18 @@ class General_Solver(ABC):
 
         # tipo di passo (workflow/specs/improvement-neighbourhoods.md): "zone" = passo con la zona esatta
         # (repair-improvement.md), "neighbourhood" = passo a vicinati (caps/general/neighbourhood.py), con tetto M* e tempo
-        # obiettivo t* dello stress test (N5) e budget del passo = time_limit (N1)
+        # obiettivo t* dello stress test (N5) e budget del passo = time_limit (N1); "window" = passo a finestre (revisione
+        # del 12/12/2026, caps/general/window.py), con t* (W3) e budget del passo = time_limit
         if improve_mode not in IMPROVE_MODES:
             raise ValueError(f"improve_mode '{improve_mode}' non valido (ammessi: {IMPROVE_MODES})")
         if improve_mode == "neighbourhood" and (nb_max_size is None or nb_target_time is None):
             raise ValueError("il passo a vicinati richiede nb_max_size (M*) e nb_target_time (t*)")
+        if improve_mode == "window" and (nb_target_time is None or nb_target_time <= 0):
+            raise ValueError("il passo a finestre richiede nb_target_time (t*) positivo")
         self.improve_mode = improve_mode
         self.nb_max_size = nb_max_size
         self.nb_target_time = nb_target_time
-        self.nb_info: dict = {key: None for key in NEIGHBOURHOOD_COLUMNS}
+        self.nb_info: dict = {key: None for key in NEIGHBOURHOOD_COLUMNS + WINDOW_COLUMNS}
         self.nb_search = None
 
 
@@ -176,6 +187,8 @@ class General_Solver(ABC):
         """
         if self.improve_mode == "neighbourhood":
             return self.run_neighbourhood_improvement()
+        if self.improve_mode == "window":
+            return self.run_window_improvement()
         info = self.improve_info
         start = time.perf_counter()     # improve_model_time comprende entità, zona e costruzione del modello
         entities = self._improvement_entities()
@@ -261,6 +274,153 @@ class General_Solver(ABC):
                      "improve_activations_closed": changes["closed"], "improve_activations_opened": changes["opened"]})
         self.nb_info = search.columns()
 
+    def run_window_improvement(self):
+        """
+        Passo a finestre (workflow/specs/improvement-neighbourhoods.md, W1–W6) sulla soluzione attuale, che deve essere
+        ammissibile. Zona, domanda bloccata, opzioni utilizzabili e soglie si calcolano una volta, sulla soluzione del
+        repair (W1). Si parte dalla zona intera con limite 10t*; se non arriva all'ottimo si passa a finestre più piccole
+        (W2, W3) finché un giro non migliora, una finestra con tutta la zona arriva all'ottimo o finisce il budget del
+        passo (= time_limit, N1) (W4). Colonne di sempre con lo stesso significato, come il passo a vicinati:
+        improve_model_time = tempo fuori da Gurobi, improve_resolution_time = somma dei tempi delle finestre; unità e
+        attivazioni cambiate contate alla fine rispetto alla soluzione del repair (W5). Colonne nuove in nb_info.
+        """
+        info = self.improve_info
+        step_start = time.perf_counter()
+        entities = self._improvement_entities()
+        zone = compute_zone(entities, self._option_resources, self._activation_cost_function())
+        self.improve_zone = zone
+        start_cost = self._current_cost()
+        info.update({"improve_ran": False, "improve_n_shared_resources": len(zone.shared),
+                     "improve_blocked_units": zone.blocked_demand, "improve_zone_entities": len(zone.entities),
+                     "improve_zone_resources": len(zone.resources), "improve_obj_start": start_cost,
+                     "improve_obj": start_cost, "improve_units_moved": 0, "improve_units_down": 0,
+                     "improve_activations_closed": 0, "improve_activations_opened": 0, "improve_bound": None})
+        sizes, sub_times = [], []
+        n_improving = n_sub_tl = n_passes = n_restored = 0
+        solve_time = time_to_best = 0.0
+        stop = None
+        if zone.entities:
+            snapshot = self._improvement_snapshot(entities, zone)
+            plan = Window_Plan(entities, zone, self._option_resources, self._entity_weight)
+            t_star = self.nb_target_time
+            size = cap = plan.total_weight
+            covered, pass_improved = set(), False
+            cost = start_cost
+            info["improve_ran"] = True
+            while True:
+                left = self.time_limit - (time.perf_counter() - step_start)
+                if left <= 0:
+                    stop = "budget"
+                    break
+                whole = size >= plan.total_weight
+                if whole:
+                    window = list(plan.keys)
+                else:
+                    window = plan.window(plan.first_uncovered(covered), size)
+                sub = restrict_zone(zone, window)
+                m = gp.Model("improve_window")
+                m.Params.OutputFlag = self.output_flag
+                frozen_cost = self._set_improvement_model(m, entities, sub)
+                left = self.time_limit - (time.perf_counter() - step_start)
+                if left <= 0:
+                    stop = "budget"
+                    break
+                m.Params.TimeLimit = min(WINDOW_TL_FACTOR * t_star, left)
+                t0 = time.perf_counter()
+                m.optimize()
+                t = time.perf_counter() - t0
+                solve_time += t
+                sizes.append(sum(plan.weight[k] for k in window))
+                sub_times.append(t)
+                hit_tl = m.Status == GRB.TIME_LIMIT
+                n_sub_tl += hit_tl
+                improved = False
+                tol = WINDOW_IMPROVE_TOL * max(1.0, abs(cost))
+                # come il passo a zona: si assegna se non costa più della soluzione attuale (N9.3: altrimenti resta quella)
+                if m.SolCount > 0 and frozen_cost + m.ObjVal <= cost + tol:
+                    state = self._window_state(entities, sub)
+                    self._assign_improvement(m, entities, sub)
+                    new_cost = self._current_cost()
+                    if new_cost > cost + tol:
+                        # costo vero sopra quello del modello (residui numerici di Gurobi, per esempio una facility con
+                        # z quasi nullo e spedizioni minime nel MS-CFL): si torna alla soluzione di prima e la finestra
+                        # non migliora (N9.3; revisione del code-reviewer del 12/12/2026)
+                        self._window_restore(state)
+                        new_cost = self._current_cost()
+                        if abs(new_cost - cost) > tol:
+                            raise RuntimeError(f"passo a finestre: ritorno alla soluzione di prima non riuscito "
+                                               f"({cost} -> {new_cost})")
+                        n_restored += 1
+                    elif new_cost < cost - tol:
+                        improved = True
+                        n_improving += 1
+                        time_to_best = time.perf_counter() - step_start
+                    cost = new_cost
+                if whole:
+                    if m.Status == GRB.OPTIMAL:
+                        stop = "zone_optimal"
+                        if math.isfinite(m.ObjBound):
+                            info["improve_bound"] = frozen_cost + m.ObjBound
+                        break
+                    covered, pass_improved = set(), False     # zona intera non all'ottimo: nuovo giro (W4)
+                else:
+                    covered.update(window)
+                    pass_improved = pass_improved or improved
+                    if len(covered) == len(plan.keys):
+                        n_passes += 1
+                        if not pass_improved:
+                            stop = "no_improvement"
+                            break
+                        covered, pass_improved = set(), False
+                # W3: dimensione adattata al tempo; dopo un limite di tempo non si torna sopra la metà di quella dimensione
+                used = min(size, plan.total_weight)
+                if hit_tl or whole:
+                    # zona intera non all'ottimo (limite o altro stato): si passa comunque a finestre più piccole
+                    cap = size = max(1.0, used / 2)
+                elif t > WINDOW_SLOW * t_star:
+                    size = max(1.0, used / 2)
+                elif t < WINDOW_FAST * t_star:
+                    size = min(cap, used * 2)
+            info.update(self._improvement_moves(entities, zone, snapshot))
+        total = time.perf_counter() - step_start
+        end_cost = self._current_cost()
+        status = {"zone_optimal": "OPTIMAL", "no_improvement": "NO_IMPROVEMENT", "budget": "TIME_LIMIT"}.get(stop)
+        info.update({"improve_obj": end_cost, "improve_status": status, "improve_model_time": total - solve_time,
+                     "improve_resolution_time": solve_time, "improve_time_to_best": time_to_best})
+        ordered_sizes, ordered_times = sorted(sizes), sorted(sub_times)
+        self.nb_info = {
+            "improve_n_subproblems": len(sizes), "improve_n_improving": n_improving, "improve_n_sub_time_limit": n_sub_tl,
+            "improve_size_min": ordered_sizes[0] if sizes else None,
+            "improve_size_median": ordered_sizes[len(sizes) // 2] if sizes else None,
+            "improve_size_max": ordered_sizes[-1] if sizes else None,
+            "improve_sub_time_median": ordered_times[len(sizes) // 2] if sizes else None,
+            "improve_sub_time_max": ordered_times[-1] if sizes else None,
+            "improve_n_seeds_entity": None, "improve_n_seeds_activation": None, "improve_stop_reason": stop,
+            "improve_n_passes": n_passes, "improve_n_restored": n_restored}
+
+    def _entity_weight(self, entity) -> float:
+        """Peso di un'entità (Improvement_Entity) per la dimensione delle finestre, come nel limite M dei cluster (W2.3)."""
+        return 1
+
+    def _improvement_snapshot(self, entities, zone):
+        """
+        Passo a finestre: prima della prima finestra, salva quello che serve per W6 (unità bloccate, costi del repair) e
+        per contare i cambi alla fine (_improvement_moves).
+        """
+        raise NotImplementedError
+
+    def _improvement_moves(self, entities, zone, snapshot) -> dict:
+        """Passo a finestre: unità mosse e scese, attivazioni chiuse e aperte alla fine, rispetto alla soluzione del repair."""
+        raise NotImplementedError
+
+    def _window_state(self, entities, zone):
+        """Passo a finestre: stato delle entità della finestra (zone) e delle attivazioni, per _window_restore."""
+        raise NotImplementedError
+
+    def _window_restore(self, state) -> None:
+        """Passo a finestre: rimette la soluzione salvata da _window_state."""
+        raise NotImplementedError
+
     def _nb_entities(self) -> list:
         """Le entità del problema come NB_Entity (caps/general/neighbourhood.py), soluzione attuale."""
         raise NotImplementedError
@@ -282,8 +442,11 @@ class General_Solver(ABC):
         raise NotImplementedError
 
     def neighbourhood_columns(self) -> dict:
-        """Colonne nuove del passo a vicinati (NEIGHBOURHOOD_COLUMNS); None con il passo a zona."""
-        return {key: self.nb_info.get(key) for key in NEIGHBOURHOOD_COLUMNS}
+        """
+        Colonne nuove del passo a vicinati e del passo a finestre (NEIGHBOURHOOD_COLUMNS + WINDOW_COLUMNS); None con il
+        passo a zona.
+        """
+        return {key: self.nb_info.get(key) for key in NEIGHBOURHOOD_COLUMNS + WINDOW_COLUMNS}
 
     def improvement_columns(self) -> dict:
         """Colonne dei risultati del passo di miglioramento (IMPROVE_COLUMNS), nello stesso ordine."""

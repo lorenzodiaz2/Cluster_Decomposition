@@ -79,13 +79,14 @@ def run_method(r: dict):
     repair_objective: vale il default. Il passo a vicinati (improve_mode = "neighbourhood",
     workflow/specs/improvement-neighbourhoods.md) è un altro metodo, "neighbourhood": le sue righe stanno nelle stesse
     cartelle del metodo finale e non devono sostituirle (revisione del code-reviewer dell'11/12/2026); il confronto è
-    nel Task 6 della stessa spec.
+    nel Task 6 della stessa spec. Lo stesso vale per il passo a finestre (improve_mode = "window", revisione del
+    12/12/2026): metodo "window".
     """
     if r.get("improve", False):
         if r.get("repair_mode") != "elastic":
             return None
         if r.get("improve_mode", "zone") != "zone":
-            return "neighbourhood" if not r.get("repair_objective", True) else None
+            return r["improve_mode"] if not r.get("repair_objective", True) else None
         return "improve" if r.get("repair_objective", True) else "final"
     return r.get("repair_mode", "global")
 

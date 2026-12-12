@@ -46,7 +46,9 @@ class Improvement_Zone:
       solo i costi a cui sta domanda fissa non bloccata, in ordine crescente;
     - entities: chiavi di E^Z, in ordine crescente;
     - resources: la zona Z;
-    - shared: le risorse condivise R^sh.
+    - shared: le risorse condivise R^sh;
+    - window: True se è la zona ristretta a una finestra del passo a finestre (caps/general/window.py): allora le entità
+      della zona fuori da entities, anche con domanda rilasciata, restano ferme.
     """
     blocked: dict = field(default_factory=dict)
     usable: dict = field(default_factory=dict)
@@ -54,6 +56,7 @@ class Improvement_Zone:
     entities: list = field(default_factory=list)
     resources: set = field(default_factory=set)
     shared: set = field(default_factory=set)
+    window: bool = False
 
     @property
     def blocked_demand(self) -> float:

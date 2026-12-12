@@ -19,6 +19,7 @@ from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS
 from caps.general.improvement import IMPROVE_COLUMNS
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS
+from caps.general.window import WINDOW_COLUMNS
 from utils import implementation
 
 # ultimo repair model (I6 di workflow/specs/repair-improvement.md): prima soluzione e durata della risoluzione; None
@@ -242,7 +243,7 @@ def load_run(out_dir: str, run_id: str) -> MCPA_Environment:
 class MCPA_Runner:
     def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True,
                  nb_max_size: float | None = None, nb_target_time: float | None = None):
-        # nb_max_size (M*) e nb_target_time (t*): servono solo ai run con improve_mode = "neighbourhood"
+        # nb_max_size (M*) e nb_target_time (t*): servono ai run con improve_mode = "neighbourhood" (t* anche "window")
         # (workflow/specs/improvement-neighbourhoods.md, N5)
         self.nb_max_size = nb_max_size
         self.nb_target_time = nb_target_time
@@ -374,10 +375,11 @@ class MCPA_Runner:
             row["T_extended_by_clusters"] = _changed_horizons(env, T_before_clusters)
             row.update(self._heuristic_columns(env, critical_resources, repair_solver))
             # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
-            # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona
+            # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona. Passo a finestre: solo t* (W5)
             nb_run = settings.improve and settings.improve_mode == "neighbourhood"
             row["nb_max_size"] = self.nb_max_size if nb_run else None
-            row["nb_target_time"] = self.nb_target_time if nb_run else None
+            row["nb_target_time"] = (self.nb_target_time if settings.improve
+                                     and settings.improve_mode in ("neighbourhood", "window") else None)
             if settings.improve and critical_resources is not None and critical_resources.is_initially_feasible:
                 # soluzione unita già ammissibile: nel CPA il passo non costruisce nessun modello (I4, R^sh vuoto);
                 # improve_ran = False come nel CFL quando la zona è vuota
@@ -562,6 +564,8 @@ class MCPA_Runner:
             **{key: None for key in REPAIR_LAST_COLUMNS},
             # passo a vicinati e budget del repair (workflow/specs/improvement-neighbourhoods.md, N8); None altrimenti
             **{key: None for key in NEIGHBOURHOOD_COLUMNS},
+            # passo a finestre (stessa spec, revisione del 12/12/2026, W5); None altrimenti
+            **{key: None for key in WINDOW_COLUMNS},
             "repair_budget_exhausted": None,
         }
         time_heuristic = env.matrix_time + env.partition_time + cluster_time
@@ -621,7 +625,7 @@ class MCPA_Runner:
                     cols["repair_budget_exhausted"] = repair_solver.budget_exhausted
                 if info is not None:
                     cols.update(info)
-                    if repair_solver.improve_mode == "neighbourhood":
+                    if repair_solver.improve_mode in ("neighbourhood", "window"):
                         cols.update(repair_solver.neighbourhood_columns())
                     time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
                 if repair_ub is not None and info is not None and info["improve_ran"]:

@@ -271,13 +271,21 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         in_zone = set(zone.entities)
 
         frozen = defaultdict(float)     # carico della parte ferma λ^F
-        for c in self.clients:
+        clients = self.clients
+        if zone.window and self._imp_outside is not None:
+            # passo a finestre: il carico dei clienti fuori dalla zona è fisso per tutto il passo e si calcola una volta
+            # (_improvement_snapshot); qui si scorrono solo i clienti della zona (revisione del code-reviewer del
+            # 12/12/2026)
+            outside, clients = self._imp_outside
+            frozen.update(outside)
+        for c in clients:
             if c.id in in_zone:
                 if c.id in zone.blocked:
                     o, q = zone.blocked[c.id]
                     frozen[o] += q
             else:
-                if by_key[c.id].released > EPS_DEMAND:
+                # passo a finestre: i clienti della zona fuori dalla finestra restano fermi, anche se rilasciati
+                if by_key[c.id].released > EPS_DEMAND and not zone.window:
                     raise ValueError(f"passo di miglioramento: cliente rilasciato {c.id} fuori dalla zona")
                 for fid, q in c.shipment_by_facility.items():
                     frozen[fid] += q
@@ -296,7 +304,10 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
                 now[blocked[0]] -= blocked[1]
             now = {fid: q for fid, q in now.items() if q > EPS_DEMAND}
             q_e = c.demand - (blocked[1] if blocked is not None else 0)
-            if abs(sum(now.values()) - q_e) > 1e-6 * max(1.0, q_e):
+            # passo a finestre: le spedizioni vengono da finestre precedenti (quantità continue di Gurobi nel MS), quindi
+            # la tolleranza è quella dei controlli numerici del passo (check_tol di fixed_moves)
+            tol = 1e-4 if zone.window else 1e-6
+            if abs(sum(now.values()) - q_e) > tol * max(1.0, q_e):
                 raise ValueError(f"passo di miglioramento: il cliente {cid} non ha tutta la domanda assegnata")
             current[cid], amount[cid] = now, q_e
             vs = []
@@ -402,6 +413,72 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         return {"improve_units_moved": moved, "improve_units_down": down,
                 "improve_activations_closed": closed, "improve_activations_opened": opened}
 
+
+    # ------------------------------------------------------------------ passo a finestre
+    # workflow/specs/improvement-neighbourhoods.md, revisione del 12/12/2026. Peso = 1 per cliente (default, come il
+    # limite M dei cluster); il modello su una finestra è _set_improvement_model con la zona ristretta; la regola della
+    # domanda fissa si controlla già rispetto alla soluzione del repair (fixed_moves su e.fixed, W6).
+
+    _imp_outside = None     # (carico per facility, clienti della zona) della parte fuori dalla zona, fissata all'inizio
+
+    def _improvement_snapshot(self, entities, zone):
+        # carico dei clienti fuori dalla zona (fermi per tutto il passo) e clienti della zona, nell'ordine di self.clients
+        by_key = {e.key: e for e in entities}
+        in_zone = set(zone.entities)
+        outside = defaultdict(float)
+        zone_clients = []
+        for c in self.clients:
+            if c.id in in_zone:
+                zone_clients.append(c)
+                continue
+            if by_key[c.id].released > EPS_DEMAND:
+                raise ValueError(f"passo di miglioramento: cliente rilasciato {c.id} fuori dalla zona")
+            for fid, q in c.shipment_by_facility.items():
+                outside[fid] += q
+        self._imp_outside = (dict(outside), zone_clients)
+        return {f.id: f.is_open for f in self.facilities}
+
+    def _window_state(self, entities, zone):
+        # spedizioni dei clienti della finestra e stato delle facility, per tornare indietro (N9.3)
+        client_by_id = {c.id: c for c in self.clients}
+        return ({cid: dict(client_by_id[cid].shipment_by_facility) for cid in zone.entities},
+                {f.id: f.is_open for f in self.facilities})
+
+    def _window_restore(self, state) -> None:
+        shipments, is_open = state
+        client_by_id = {c.id: c for c in self.clients}
+        for cid, old in shipments.items():
+            c = client_by_id[cid]
+            for fid in c.shipment_by_facility:
+                self.fac_by_id[fid].shipment_by_client.pop(cid, None)
+            c.shipment_by_facility.clear()
+            c.shipment_by_facility.update(old)
+            for fid, q in old.items():
+                self.fac_by_id[fid].shipment_by_client[cid] = q
+        for f in self.facilities:
+            f.is_open = is_open[f.id]
+
+    def _improvement_moves(self, entities, zone, snapshot) -> dict:
+        # domanda fissa spostata e scesa rispetto alla soluzione del repair (fixed_moves, come _assign_improvement) e
+        # facility chiuse e aperte rispetto all'inizio del passo
+        by_key = {e.key: e for e in entities}
+        client_by_id = {c.id: c for c in self.clients}
+        moved = down = 0.0
+        for cid in zone.entities:
+            e = by_key[cid]
+            new = {fid: q for fid, q in client_by_id[cid].shipment_by_facility.items() if q > EPS_DEMAND}
+            blocked = zone.blocked.get(cid)
+            if blocked is not None:
+                new[blocked[0]] -= blocked[1]
+                new = {fid: q for fid, q in new.items() if q > EPS_DEMAND}
+            free_fixed = {o: q for o, q in e.fixed.items() if blocked is None or o != blocked[0]}
+            mv, dn = fixed_moves(free_fixed, new, e.options)
+            moved += mv
+            down += dn
+        closed = sum(1 for f in self.facilities if snapshot[f.id] and not f.is_open)
+        opened = sum(1 for f in self.facilities if not snapshot[f.id] and f.is_open)
+        return {"improve_units_moved": moved, "improve_units_down": down,
+                "improve_activations_closed": closed, "improve_activations_opened": opened}
 
     # ------------------------------------------------------------------ passo a vicinati
     # workflow/specs/improvement-neighbourhoods.md. Entità = cliente, opzione = facility candidata, unità = unità di
