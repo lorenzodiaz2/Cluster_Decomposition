@@ -460,15 +460,21 @@ def block_label_ablation(st: MCPA_Instance_Settings) -> str:
 
 
 def final_batch(campaign: str):
-    # (cartella, run, nome del blocco) di un lotto del metodo finale
+    # (cartella, run, nome del blocco) di un lotto del metodo finale. Dal 14/12/2026 il metodo finale ha il passo a
+    # finestre (workflow/specs/improvement-neighbourhoods.md, Task 12): le liste campaign_final_* (passo a zona) restano
+    # la definizione delle istanze e qui si applica WINDOW_METHOD; gli id coincidono con quelli del lotto window, quindi
+    # la ripresa salta i run già fatti
     if campaign == "final_A":
-        return OUT_A, campaign_final_A(), lambda st: f"metodo finale {block_label_A(st)} q={st.n_quadrants} offset={st.offset}"
-    if campaign == "final_B":
-        return OUT_B, campaign_final_B(), lambda st: f"metodo finale {block_label_B(st)}"
-    if campaign == "final_scale":
-        return OUT_SCALE, campaign_final_scale(), lambda st: f"metodo finale {block_label_scale(st)}"
-    return OUT_A, campaign_final_ablations(), lambda st: (f"metodo finale ablazione {block_label_ablation(st)} "
-                                                         f"q={st.n_quadrants} offset={st.offset}")
+        settings, label = campaign_final_A(), lambda st: f"metodo finale {block_label_A(st)} q={st.n_quadrants} offset={st.offset}"
+    elif campaign == "final_B":
+        settings, label = campaign_final_B(), lambda st: f"metodo finale {block_label_B(st)}"
+    elif campaign == "final_scale":
+        settings, label = campaign_final_scale(), lambda st: f"metodo finale {block_label_scale(st)}"
+    else:
+        settings, label = campaign_final_ablations(), lambda st: (f"metodo finale ablazione {block_label_ablation(st)} "
+                                                                  f"q={st.n_quadrants} offset={st.offset}")
+    out_dir = OUT_SCALE if campaign == "final_scale" else (OUT_B if campaign == "final_B" else OUT_A)
+    return out_dir, [replace(st, **WINDOW_METHOD) for st in settings], label
 
 
 def check_final_references(campaigns: list[str]) -> None:
@@ -488,11 +494,13 @@ def check_final_references(campaigns: list[str]) -> None:
 
 
 def run_final(campaign: str) -> None:
+    # t* nel runner come nel lotto window (run_neighbourhood): serve al passo a finestre (W3)
     out_dir, settings_list, label_fn = final_batch(campaign)
     if campaign == "final_scale":   # similarità veloce e NodefileStart come nel lotto di scala originale
-        run_scale(out_dir, settings_list, label_fn, run_global=False)
+        run_scale(out_dir, settings_list, label_fn, run_global=False, nb_max_size=M_STAR, nb_target_time=T_STAR)
     else:
-        MCPA_Runner(out_dir, threads=THREADS).run_all(settings_list, run_global=False, label_fn=label_fn)
+        MCPA_Runner(out_dir, threads=THREADS, nb_max_size=M_STAR, nb_target_time=T_STAR).run_all(
+            settings_list, run_global=False, label_fn=label_fn)
 
 
 # ----- passo a vicinati e limite di tempo del repair (workflow/specs/improvement-neighbourhoods.md, Task 4) -----
@@ -741,8 +749,9 @@ def remove_runs_B(first: int = 101, last: int = 117):
 def expected_runs_A() -> list[MCPA_Instance_Settings]:
     # tutti i run che il codice attuale prevede nella cartella della campagna A: campagna + ablazioni + A1 con il repair
     # per componenti + A1 con il repair elastico + A1 con il repair elastico e il passo di miglioramento + A1 con il
-    # metodo finale + campagna A e ablazioni con il metodo finale (le tre liste delle ablazioni devono restare uguali a
-    # quelle di run_ablations_A e di campaign_final_ablations)
+    # metodo finale + campagna A e ablazioni con il metodo finale + campagna A con il passo a vicinati e a finestre +
+    # ablazioni con il passo a finestre (Task 12 di improvement-neighbourhoods.md; le tre liste delle ablazioni devono
+    # restare uguali a quelle di run_ablations_A e di campaign_final_ablations)
     base = campaign_A_base()
     reduced = [st for st in base if st.n_quadrants in Q_REDUCED]
     return (campaign_A()
@@ -756,7 +765,8 @@ def expected_runs_A() -> list[MCPA_Instance_Settings]:
             + campaign_final_A()
             + campaign_final_ablations()
             + [replace(st, **NB_METHOD) for st in campaign_final_A()]
-            + [replace(st, **WINDOW_METHOD) for st in campaign_final_A()])
+            + [replace(st, **WINDOW_METHOD) for st in campaign_final_A()]
+            + [replace(st, **WINDOW_METHOD) for st in campaign_final_ablations()])   # Task 12
 
 
 def remove_unexpected_runs_A(dry_run: bool = True, out_dir: str = OUT_A):
@@ -846,7 +856,8 @@ if __name__ == '__main__':
                              "scale, scale_random, scale_groups, scale_cap56, repair_components, repair_components_A1, "
                              "repair_elastic, repair_improve, repair_final, final_A, final_B, final_ablations, final_scale, "
                              "neighbourhood, window "
-                             "(default: A B; A, B e ablations_A usano il repair di ottobre, final_* il metodo finale)")
+                             "(default: A B; A, B e ablations_A usano il repair di ottobre, final_* il metodo finale, "
+                             "dal 14/12/2026 con il passo a finestre)")
     args = parser.parse_args()
     valid = ("tuning", "tuning_similarity", "A", "B", "ablations_A", "infeasible_attempts", "check_A", "clean_A", "scale",
              "scale_random", "scale_groups", "scale_cap56", "repair_components", "repair_components_A1", "repair_elastic",

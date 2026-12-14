@@ -409,21 +409,31 @@ def campaign_final_scale_random(variant: str) -> list[CFL_Instance_Settings]:
     return [replace(st, **FINAL_METHOD) for st in campaign_scale_random(variant)]                            # 18
 
 
+def window_runs(settings_list: list[CFL_Instance_Settings]) -> list[CFL_Instance_Settings]:
+    # dal 14/12/2026 il metodo finale ha il passo a finestre (workflow/specs/improvement-neighbourhoods.md, Task 12): le
+    # liste campaign_final_* (passo a zona) restano la definizione delle istanze e qui si applica WINDOW_METHOD; gli id
+    # coincidono con quelli del lotto window, quindi la ripresa salta i run già fatti
+    return [replace(st, **WINDOW_METHOD) for st in settings_list]
+
+
 def run_final(campaign: str, variant: str) -> None:
+    # t* della variante nel runner come nel lotto window (run_neighbourhood): serve al passo a finestre (W3)
+    nb = dict(nb_max_size=M_STAR[variant], nb_target_time=T_STAR[variant])
     if campaign == "final_scale":
-        run_scale_batch(OUT_SCALE[variant], campaign_final_scale(variant),
-                        lambda st: f"metodo finale {block_label_scale(st)}")
-        run_scale_batch(OUT_SCALE_RANDOM[variant], campaign_final_scale_random(variant),
-                        lambda st: f"metodo finale {block_label_random(st)}")
+        run_scale_batch(OUT_SCALE[variant], window_runs(campaign_final_scale(variant)),
+                        lambda st: f"metodo finale {block_label_scale(st)}", **nb)
+        run_scale_batch(OUT_SCALE_RANDOM[variant], window_runs(campaign_final_scale_random(variant)),
+                        lambda st: f"metodo finale {block_label_random(st)}", **nb)
     elif campaign == "final_A":
-        CFL_Runner(OUT_A[variant], threads=THREADS).run_all(
-            campaign_final_A(variant), label_fn=lambda st: f"metodo finale {block_label_A(st)}")
+        CFL_Runner(OUT_A[variant], threads=THREADS, **nb).run_all(
+            window_runs(campaign_final_A(variant)), label_fn=lambda st: f"metodo finale {block_label_A(st)}")
     elif campaign == "final_B":
-        CFL_Runner(OUT_B[variant], threads=THREADS).run_all(
-            campaign_final_B(variant), label_fn=lambda st: f"metodo finale {block_label_B(st)}")
+        CFL_Runner(OUT_B[variant], threads=THREADS, **nb).run_all(
+            window_runs(campaign_final_B(variant)), label_fn=lambda st: f"metodo finale {block_label_B(st)}")
     else:
-        CFL_Runner(OUT_A[variant], threads=THREADS).run_all(
-            campaign_final_ablations(variant), label_fn=lambda st: f"metodo finale ablazione {block_label_ablation(st)}")
+        CFL_Runner(OUT_A[variant], threads=THREADS, **nb).run_all(
+            window_runs(campaign_final_ablations(variant)),
+            label_fn=lambda st: f"metodo finale ablazione {block_label_ablation(st)}")
 
 
 # ----- istanze di letteratura (workflow/specs/literature-instances.md, Task 4) -----
@@ -582,9 +592,10 @@ def block_label_literature(st: CFL_Instance_Settings) -> str:
 
 
 def run_literature(variant: str, out_dir: str | None = None, settings_list: list | None = None) -> None:
-    # out_dir e settings_list solo per le prove locali (cartella temporanea, poche istanze)
-    run_scale_batch(out_dir or OUT_LITERATURE[variant], settings_list or campaign_literature(variant),
-                    block_label_literature)
+    # out_dir e settings_list solo per le prove locali (cartella temporanea, poche istanze); metodo finale con il passo a
+    # finestre e t* della variante (Task 12 di improvement-neighbourhoods.md)
+    run_scale_batch(out_dir or OUT_LITERATURE[variant], window_runs(settings_list or campaign_literature(variant)),
+                    block_label_literature, nb_max_size=M_STAR[variant], nb_target_time=T_STAR[variant])
 
 
 def block_label_B(st: CFL_Instance_Settings) -> str:
@@ -609,7 +620,8 @@ if __name__ == '__main__':
                              "repair_final, final_A, final_B, final_ablations, final_scale, literature, neighbourhood, "
                              "window "
                              "(default: A B; A, B e "
-                             "ablations_A usano il repair di prima, final_* e literature il metodo finale)")
+                             "ablations_A usano il repair di prima, final_* e literature il metodo finale, dal "
+                             "14/12/2026 con il passo a finestre)")
     parser.add_argument("--variant", nargs="+", default=["ss", "sd"], choices=["ss", "sd"], help="varianti (default: ss sd)")
     args = parser.parse_args()
     invalid = [c for c in args.campaign if c not in campaigns]
