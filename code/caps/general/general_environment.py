@@ -8,6 +8,7 @@ import networkx as nx
 import numpy as np
 
 from caps.general.general_cluster import General_Cluster
+from clustering.average.average_linkage import AverageLinkagePartition
 from clustering.nj.tree_partition import TreePartition
 from clustering.random.random_partition import RandomPartition
 from utils.grid_utils import set_replicated_quadrants, walls_with_gates, city_blocks
@@ -56,7 +57,7 @@ class General_Environment(ABC):
         self.partition_time = None
         self.seed = seed if reproducibility_flag else None
         self.rng = random.Random(self.seed)
-        self.partitioner = partitioner                   # "nj" oppure "random"
+        self.partitioner = partitioner                   # "nj", "average" (average linkage) oppure "random"
         self.family = family                             # "quadrants", "uniform", "hotspots"
         self.family_params = family_params or {}         # parametri della famiglia (L_min, L_max, n_hotspots, sigma, noise, obstacles, ...)
         self.remove_rnd_nodes_flag = remove_rnd_nodes_flag
@@ -258,6 +259,8 @@ class General_Environment(ABC):
         weight_for_element = self._build_weight()
         if self.partitioner == "nj":
             tree = TreePartition(self.similarity_matrix, weight_for_element, self.max_cluster_size)
+        elif self.partitioner == "average":
+            tree = AverageLinkagePartition(self.similarity_matrix, weight_for_element, self.max_cluster_size)
         elif self.partitioner == "random":
             tree = RandomPartition(self.similarity_matrix, weight_for_element, self.max_cluster_size, seed=self.seed)
         else:

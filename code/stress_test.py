@@ -6,6 +6,7 @@ Usa le stesse funzioni e gli stessi parametri degli stress test di main.py e mai
 
     python code/stress_test.py                  # SS-CFL, poi MS-CFL, poi CPA
     python code/stress_test.py ss               # un problema solo (ss, sd, cpa)
+    python code/stress_test.py --threads 16 --short     # confronto tra thread: cartelle proprie, fino a poco oltre M*
 """
 import argparse
 import json
@@ -31,6 +32,14 @@ OUT_DIRS = {
     "sd": f"results/cfl/sd/stress_test_r3_{MACHINE}",
     "cpa": f"results/mcpa/stress_test_c{CPA_CAPACITY}_{MACHINE}",
 }
+
+# --short: ultima dimensione da provare, poco oltre M* (l'ultima completa negli stress test a 8 thread del 15/12/2026)
+SHORT_N_MAX = {"ss": 250, "sd": 500, "cpa": 150}
+
+
+def out_dir_for(problem: str, threads: int) -> str:
+    """Con un numero di thread diverso da quello della macchina si scrive in una cartella a parte."""
+    return OUT_DIRS[problem] + (f"_t{threads}" if threads != THREADS else "")
 
 
 def check_license():
@@ -81,6 +90,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Stress test per M* (senza campagne)")
     parser.add_argument("problem", nargs="*", default=["ss", "sd", "cpa"], help="ss, sd, cpa (default: tutti, in quest'ordine)")
     parser.add_argument("--threads", type=int, default=THREADS, help=f"thread di Gurobi (default: {THREADS})")
+    parser.add_argument("--short", action="store_true", help=f"si ferma poco oltre M*: {SHORT_N_MAX}")
     args = parser.parse_args()
     invalid = [p for p in args.problem if p not in OUT_DIRS]
     if invalid:
@@ -88,6 +98,7 @@ if __name__ == "__main__":
 
     check_license()
     for problem in args.problem:
-        print(f"\n===== stress test {problem}: {OUT_DIRS[problem]} ({args.threads} thread) =====", flush=True)
-        run_stress(problem, OUT_DIRS[problem], args.threads)
+        out_dir = out_dir_for(problem, args.threads)
+        print(f"\n===== stress test {problem}: {out_dir} ({args.threads} thread) =====", flush=True)
+        run_stress(problem, out_dir, args.threads, **({"n_max": SHORT_N_MAX[problem]} if args.short else {}))
     print("\nStress test conclusi: scegliere M* dai grafici.")
