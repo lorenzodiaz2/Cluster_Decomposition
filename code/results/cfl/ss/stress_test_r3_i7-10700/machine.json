@@ -1,0 +1,9 @@
+{
+  "cpu": "Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz",
+  "logical_cpus": 16,
+  "threads": 8,
+  "system": "Linux",
+  "python": "3.12.16",
+  "gurobi": "13.0.2",
+  "code_version": "b89cce2"
+}
