@@ -65,7 +65,9 @@ GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", 
 # variante -> (solver, risorse critiche)
 VARIANTS = {"ss": (SSCFL_Heuristic_Solver, SSCFL_Critical_Resources), "sd": (MSCFL_Heuristic_solver, MSCFL_Critical_Resources)}
 
-EPS = 1e-6
+# tolleranza del controllo sulla soluzione finale: nel MS-CFL le quantità sono i valori continui di Gurobi, con residui
+# numerici che sui singoli clienti e facility possono superare 1e-6; stessa tolleranza del passo a finestre (check_tol)
+EPS = 1e-4
 
 
 @dataclass
@@ -304,10 +306,13 @@ def _check_feasibility(env: CFL_Environment, variant: str) -> dict:
     mismatch = sum(1 for c in env.elements for fid, q in c.shipment_by_facility.items()
                    if abs(fac_by_id[fid].shipment_by_client.get(c.id, 0) - q) > EPS)
     multi = sum(1 for c in env.elements if sum(1 for q in c.shipment_by_facility.values() if q > EPS) > 1) if variant == "ss" else 0
+    # scarto massimo dai vincoli di domanda e capacità, per distinguere un residuo numerico da un errore vero
+    violation = max(max((sum(f.shipment_by_client.values()) - f.capacity for f in env.facilities), default=0.0),
+                    max((abs(sum(c.shipment_by_facility.values()) - c.demand) for c in env.elements), default=0.0), 0.0)
     feasible = over == 0 and unserved == 0 and from_closed == 0 and negative == 0 and mismatch == 0 and multi == 0
     return {"heuristic_overloaded_facilities": over, "heuristic_unserved_clients": unserved, "heuristic_shipments_from_closed": from_closed,
             "heuristic_negative_shipments": negative, "heuristic_inconsistent_shipments": mismatch, "heuristic_multi_source_clients": multi,
-            "heuristic_solution_ok": feasible}
+            "heuristic_max_violation": float(violation), "heuristic_solution_ok": feasible}
 
 
 def load_instance(instance_path: str, settings: CFL_Instance_Settings | None = None, stage: str = "global") -> tuple[CFL_Environment, dict]:

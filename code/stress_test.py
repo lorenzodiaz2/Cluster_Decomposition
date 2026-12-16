@@ -13,6 +13,9 @@ import json
 import os
 import platform
 
+import matplotlib
+matplotlib.use("Agg")       # grafici solo su file: con le finestre (Tk) il processo si interrompe dopo il primo grafico
+
 import gurobipy as gp
 import pandas as pd
 
