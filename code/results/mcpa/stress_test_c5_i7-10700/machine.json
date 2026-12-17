@@ -5,5 +5,5 @@
   "system": "Linux",
   "python": "3.12.16",
   "gurobi": "13.0.2",
-  "code_version": "c3148ae"
+  "code_version": "3528f5f-dirty"
 }
