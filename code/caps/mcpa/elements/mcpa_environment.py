@@ -3,17 +3,17 @@ from collections import defaultdict
 import multiprocessing as mp
 
 from caps.mcpa.solver.mcpa_heuristic_solver import MCPA_Heuristic_Solver
+from caps.mcpa.solver.resource_index import Resource_Index
 from caps.general.general_environment import General_Environment, Quadrant
 from caps.mcpa.elements.agent import Agent
 from caps.mcpa.elements.mcpa_cluster import MCPA_Cluster
 from caps.mcpa.elements.pair import OD_Pair
-from caps.mcpa.elements.path import Path
 from caps.mcpa.elements.mcpa_parallel import init_mcpa, compute_paths_for_pairs
 from utils.instance_generators import sample_pair_uniform, make_hotspots, sample_pair_hotspot
 
 
-def _build_occ_for_ods(ods) -> dict[tuple[int, int], float]:
-    occ: dict[tuple[int, int], float] = {}
+def _build_occ_for_ods(ods) -> dict[int, float]:
+    occ: dict[int, float] = {}
 
     for od in ods:
         b_e = len(od.agents)
@@ -52,8 +52,6 @@ class MCPA_Environment(General_Environment):
                          reproducibility_flag, remove_rnd_nodes_flag, remove_percentage, seed, sim_method, resource_weights, instance_file,
                          partitioner=partitioner, family=family, family_params=family_params)
 
-        if grid_side:
-            Path.set_grid_side(grid_side)
         self.agents: list[Agent] = []
         self.demand_min = demand_min          # agenti per coppia OD estratti uniformemente in [demand_min, demand_max]
         self.demand_max = demand_max
@@ -78,7 +76,7 @@ class MCPA_Environment(General_Environment):
         with mp.Pool(
             processes=mp.cpu_count(),
             initializer=init_mcpa,
-            initargs=(self.G, self.k, self.sim_method),
+            initargs=(self.G, self.k, self.sim_method, self.grid_side),
         ) as pool:
             results = pool.map(compute_paths_for_pairs, tasks)
 
@@ -150,7 +148,7 @@ class MCPA_Environment(General_Environment):
 
         n_agents = self.rng.randint(self.demand_min, self.demand_max)   # con min = max = 5 equivale al vecchio randrange(5, 6)
         start = self._next_agent_id
-        agents = [Agent(i, src, dst) for i in range(start, start + n_agents)]
+        agents = [Agent(i) for i in range(start, start + n_agents)]
         self._next_agent_id += n_agents
 
         return OD_Pair(id_pair, src, dst, agents)
@@ -189,34 +187,36 @@ class MCPA_Environment(General_Environment):
     def solve_clusters(self):
         resource_weights = self._compute_resource_weights() if self.resource_weights != "uniform" else {}
 
+        index = Resource_Index(self.G)
         self._solve_clusters(
             OD_Pair.compute_similarity,
-            lambda env, c: MCPA_Heuristic_Solver(env.G, c.elements),
+            lambda env, c: MCPA_Heuristic_Solver(env.G, c.elements, index=index),
             post_fn=None,
             resource_weights=resource_weights
         )
 
 
-    def _compute_resource_weights(self) -> dict[tuple[int, int], float]:
-        weights = {}
-        D = defaultdict(float)
-        n_side = self.grid_side
+    # ----- risorse delle impronte (OD_Pair.build_visits_count): numeri interi t * grid_side² + i * grid_side + j -----
 
+    def _node_capacities(self) -> list[float]:
+        """Capacità di ogni nodo della griglia nell'ordine i * grid_side + j: la risorsa r usa il nodo r % grid_side²."""
+        nodes = self.G.nodes
+        return [float(nodes[i, j]["capacity"]) if (i, j) in nodes else 0.0
+                for i in range(self.grid_side) for j in range(self.grid_side)]
+
+
+    def _compute_resource_weights(self) -> dict[int, float]:
+        D = defaultdict(float)
         for od in self.elements:
             b_e = len(od.agents)
             for r, a_er in od.visit_counts.items():
                 D[r] += b_e * a_er
 
+        weights = {}
+        capacity = self._node_capacities()
+        n_nodes = len(capacity)
         for r, d_val in D.items():
-            t, node_id = r
-
-            i = node_id // n_side
-            j = node_id % n_side
-            v = (i, j)
-
-            cap = float(self.G.nodes[v].get("capacity", 1.0))
-
-            ratio = d_val / cap
+            ratio = d_val / capacity[r % n_nodes]
 
             if self.resource_weights == "linear":
                 w = ratio
@@ -229,17 +229,14 @@ class MCPA_Environment(General_Environment):
         return weights
 
 
-    def _congestion_from_occ(self, occ: dict[tuple[int, int], float]) -> tuple[float, float]:
-        n_side = self.grid_side
+    def _congestion_from_occ(self, occ: dict[int, float]) -> tuple[float, float]:
+        capacity = self._capacity_by_node
+        n_nodes = len(capacity)
         E_abs = 0.0
         R_max = 0.0
 
-        for (t, node_id), occ_val in occ.items():
-            i = node_id // n_side
-            j = node_id % n_side
-            v = (i, j)
-
-            cap = float(self.G.nodes[v]["capacity"])
+        for r, occ_val in occ.items():
+            cap = capacity[r % n_nodes]
             ratio = occ_val / cap
 
             if ratio > R_max:
@@ -256,6 +253,7 @@ class MCPA_Environment(General_Environment):
         if self._cluster_occ_cache is not None:
             return
 
+        self._capacity_by_node = self._node_capacities()
         self._cluster_occ_cache = []
         occ_global = defaultdict(float)
 
@@ -271,17 +269,12 @@ class MCPA_Environment(General_Environment):
         self._global_occ_cache = dict(occ_global)
 
 
-    def _get_active_resource_capacities(self) -> dict[tuple[int, int], float]:
-        cap_dict = {}
-        n_side = self.grid_side
-        for t, node_id in self._global_occ_cache.keys():
-            v = (node_id // n_side, node_id % n_side)
-            cap_dict[(t, node_id)] = float(self.G.nodes[v].get("capacity", 0.0))
-        return cap_dict
+    def _get_active_resource_capacities(self) -> dict[int, float]:
+        n_nodes = len(self._capacity_by_node)
+        return {r: self._capacity_by_node[r % n_nodes] for r in self._global_occ_cache}
 
 
-    def _compute_flexibility_metrics(self, occ_global: dict[tuple[int, int], float],
-                                     cap_dict: dict[tuple[int, int], float]) -> tuple[float, float, float]:
+    def _compute_flexibility_metrics(self, occ_global: dict[int, float], cap_dict: dict[int, float]) -> tuple[float, float, float]:
         n_active_res = len(occ_global)
         if n_active_res == 0 or not self.elements:
             return 0.0, 0.0, 0.0
@@ -290,26 +283,17 @@ class MCPA_Environment(General_Environment):
         total_options_breadth = 0
         guaranteed_safe_entities = 0
 
+        # risorse la cui occupazione attesa supera la capacità: un path che ne usa una non è garantito
+        unsafe = {r for r, occ in occ_global.items() if occ > cap_dict.get(r, float('inf'))}
+        side, n_nodes = self.grid_side, self.grid_side ** 2
+
         for od in self.elements:
             # Breadth: numero di nodi spazio-temporali distinti visitati da tutte le opzioni
             if od.visit_counts:
                 total_options_breadth += len(od.visit_counts)
 
             # Slack: C'è almeno un path interamente "sicuro" in all_paths?
-            has_safe_path = False
-            for path in od.all_paths:
-                is_safe = True
-                for t, node_id in enumerate(path.encoded):
-                    r = (t, int(node_id))
-                    # Se l'occupazione attesa supera la capacità, il path non è garantito
-                    if occ_global.get(r, 0.0) > cap_dict.get(r, float('inf')):
-                        is_safe = False
-                        break
-                if is_safe:
-                    has_safe_path = True
-                    break
-
-            if has_safe_path:
+            if any(all(t * n_nodes + i * side + j not in unsafe for t, (i, j) in enumerate(path)) for path in od.all_paths):
                 guaranteed_safe_entities += 1
 
 
@@ -328,9 +312,9 @@ class MCPA_Environment(General_Environment):
 
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
         for od in self.elements:
-            od.T = len(od.k_shortest_paths[-1].visits) # funziona se i path sono ordinati dal più corto al più lungo
+            od.T = len(od.k_shortest_paths[-1]) # funziona se i path sono ordinati dal più corto al più lungo
             od.delay_shortest_paths(od.T)  # popola all_paths
-            od.build_visits_count(weighting, beta)
+            od.build_visits_count(weighting, beta, self.grid_side)
         self.agents = [a for od in self.elements for a in od.agents]
 
         # Da continuare...

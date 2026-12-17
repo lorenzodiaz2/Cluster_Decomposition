@@ -344,7 +344,7 @@ def run_worker_subprocess(problem: str, part: str, q: int, args, out_file: str) 
     cmd = [sys.executable, os.path.join(CODE_DIR, "scale_probe.py"), "--worker", part, "--problem", problem,
            "--q", str(q), "--offset", str(args.offset), "--replica", str(args.replica),
            "--global-time-limit", str(args.global_time_limit), "--out-file", out_file] + \
-          (["--fast-similarity"] if args.fast_similarity else [])
+          ([] if args.fast_similarity else ["--no-fast-similarity"])
     start = time.perf_counter()
     try:
         proc = subprocess.run(cmd, cwd=CODE_DIR, timeout=args.worker_timeout_h * 3600)
@@ -438,7 +438,7 @@ def main():
     parser.add_argument("--worker-timeout-h", type=float, default=DEFAULT_WORKER_TIMEOUT_H, help="ore massime per ogni misura")
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="cartella di output, fuori da code/results/")
     # implementazione (utils/implementation.py, Task 2): di default quella delle campagne
-    parser.add_argument("--fast-similarity", action="store_true",
+    parser.add_argument("--fast-similarity", action=argparse.BooleanOptionalAction, default=True,
                         help="similarità solo sulle coppie con risorse in comune (risultato identico)")
     # argomenti interni, usati dai processi figli
     parser.add_argument("--worker", choices=["heur", "global"], help=argparse.SUPPRESS)

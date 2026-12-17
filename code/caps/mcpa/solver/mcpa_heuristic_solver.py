@@ -8,12 +8,12 @@ import numpy as np
 
 from caps.mcpa.elements.agent import Agent
 from caps.mcpa.elements.pair import OD_Pair
-from caps.mcpa.elements.path import Path
 from caps.general.general_solver import FIXED_WINDOW_MODES, General_Solver
 from caps.general.improvement import Improvement_Entity
 from caps.general.neighbourhood import NB_Entity
-from caps.general.block_model import Solved_Variable, add_rows
+from caps.general.block_model import Solved_Variable, add_rows, add_terms, rows_by_first_use
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
+from caps.mcpa.solver.resource_index import Resource_Index
 
 
 class Window_Options(NamedTuple):
@@ -53,8 +53,10 @@ class MCPA_Heuristic_Solver(General_Solver):
         repair_budget: float | None = None,
         improve_mode: str = "zone",
         nb_max_size: float | None = None,
-        nb_target_time: float | None = None
+        nb_target_time: float | None = None,
+        index: Resource_Index | None = None
     ):
+        # index: numerazione delle risorse, da passare se più solver lavorano sulla stessa istanza (cluster)
         # improve: passo di miglioramento dopo il repair (workflow/specs/repair-improvement.md); serve il repair.
         # repair_objective: metodo finale (I11 della stessa spec), vedi General_Solver.
         # repair_budget, improve_mode, nb_max_size, nb_target_time: workflow/specs/improvement-neighbourhoods.md, vedi
@@ -68,10 +70,9 @@ class MCPA_Heuristic_Solver(General_Solver):
         # default è il repair di sempre
         self.scope = scope
 
-        self.P = None
-        self.K = None
-        self.E = None
-        self.x = None
+        self.x = None               # agenti su ogni cammino del modello (MVar)
+        self._model_paths = None    # per ogni variabile di x: (posizione della coppia OD, cammino)
+        self._model_pairs = None    # coppie OD del modello
         self.critical_resources = critical_resources
         self.od_pairs = od_pairs
         if improve and improve_mode in FIXED_WINDOW_MODES:
@@ -83,14 +84,15 @@ class MCPA_Heuristic_Solver(General_Solver):
             if not critical_resources.is_initially_feasible:
                 self.critical_resources.release_units()
         self.G = G
+        self.index = index if index is not None else Resource_Index(G)
         self.A: list[Agent] = [a for od_pair in self.od_pairs for a in od_pair.agents]
-        self.SP = {(od.src, od.dst): len(od.k_shortest_paths[0].visits) for od in self.od_pairs} ############# lunghezza totale, NON in passi
+        self.SP = {(od.src, od.dst): len(od.k_shortest_paths[0]) for od in self.od_pairs} ############# lunghezza totale, NON in passi
 
 
 
     def release_model(self) -> None:
         super().release_model()
-        self.x = self.P = self.K = self.E = None
+        self.x = self._model_paths = self._model_pairs = None
 
 
     def _handle_infeasibility(self):
@@ -111,47 +113,6 @@ class MCPA_Heuristic_Solver(General_Solver):
         return after > before
 
 
-    def _set_elastic_model(self, m):
-        """
-        Modello elastico del CPA (workflow/specs/repair-elastic.md): come il repair model, ma un cammino resta utilizzabile
-        anche se passa da risorse sature (la capacità effettiva può salire fino alla capacità piena con τ), quindi si
-        escludono solo i nodi a capacità zero. τ_(v,t) ≤ λ^fix = capacità − capacità residua; nessuna τ dove non c'è
-        carico fisso (E2).
-        """
-        cr = self.critical_resources
-        capacity = lambda v: self.G.nodes[v]["capacity"]
-        # coppie OD ordinate per id: critical_od_pairs è un insieme di oggetti senza hash proprio, il cui ordine cambia tra
-        # un processo e l'altro; qui l'ordine del modello decide quale ottimo sceglie Gurobi e quindi i rilasci
-        # (revisione del code-reviewer). Il repair model resta com'è
-        od_pairs = sorted(self._repair_od_pairs(), key=lambda od: od.id)
-        P = {(od_pair, j): p for od_pair in od_pairs for j, p in enumerate(od_pair.all_paths)
-             if all(capacity(v) > 0 for v in p.visits)}
-        K = defaultdict(list)
-        E = defaultdict(list)
-        for od_pair, j in P.keys():
-            K[od_pair].append(j)
-            for t, v in enumerate(P[od_pair, j].visits):
-                E[v, t].append((od_pair, j))
-
-        x = m.addVars([(od.id, j) for (od, j) in P.keys()], vtype=GRB.INTEGER)
-        m.addConstrs(gp.quicksum(x[od_pair.id, j] for j in K[od_pair]) == sum(1 for a in od_pair.agents if a in cr.released_units)
-                     for od_pair in od_pairs)
-
-        loads, taus = {}, []
-        for (v, t), options in E.items():
-            rho = cr.left_caps.get((v, t), capacity(v))
-            fixed_load = capacity(v) - rho
-            load = gp.quicksum(x[od_pair.id, j] for (od_pair, j) in options)
-            if fixed_load > 0:
-                tau = m.addVar(lb=0, ub=fixed_load)
-                m.addConstr(load <= rho + tau)
-                taus.append(tau)
-            else:
-                m.addConstr(load <= rho)
-            loads[v, t] = (load, rho)
-        return loads, taus
-
-
     def _repair_od_pairs(self):
         """
         Coppie OD del modello di riparazione: tutte quelle con agenti rilasciati, o solo quelle della componente.
@@ -163,67 +124,110 @@ class MCPA_Heuristic_Solver(General_Solver):
         return ods if self.scope is None else [od for od in ods if od in self.scope]
 
 
-    def _set_objective(self):
-        self.m.setObjective(gp.quicksum(self.x[od_pair.id, j] * (len(p.visits) - self.SP[od_pair.src, od_pair.dst]) for (od_pair, j), p in self.P.items()), GRB.MINIMIZE)
+    # ------------------------------------------------------------------ modelli
+    # Variabili: agenti interi su ogni cammino di ogni coppia OD. Vincoli: agenti da assegnare per coppia OD, poi capacità di
+    # ogni risorsa usata, in ordine di prima apparizione nei cammini. I tre modelli si distinguono per le coppie OD, per la
+    # capacità di ogni risorsa e per i cammini ammessi.
 
+    def _build_model(self) -> None:
+        """Modello completo e dei cluster (senza risorse critiche, capacità piene) o modello di riparazione."""
+        repair = bool(self.critical_resources)
+        od_pairs = self._repair_od_pairs() if repair else self.od_pairs
+        pair_of, kept, resources, columns, capacity = self._model_options(od_pairs, residual=repair)
+        n = len(kept)
+        delays = [len(path) - self.SP[od_pairs[i].src, od_pairs[i].dst] for i, path in kept]
+        distinct, rows = rows_by_first_use(resources)
 
-    def _set_variables(self):
-        if self.critical_resources:
-            self.P = {(od_pair, j): p for od_pair in self._repair_od_pairs() for j, p in enumerate(od_pair.all_paths) if all(self.critical_resources.left_caps.get((v, t), self.G.nodes[v]["capacity"]) > 0 for t, v in enumerate(p.visits))}
-        else:
-            self.P = {(od_pair, j): p for od_pair in self.od_pairs for j, p in enumerate(od_pair.all_paths)}
+        self.x = self.m.addMVar(n, lb=0, obj=np.array(delays, dtype=float), vtype=GRB.INTEGER)
+        self._model_pairs, self._model_paths = od_pairs, kept
+        add_terms(self.m, self.x, np.concatenate([pair_of, len(od_pairs) + rows]), np.concatenate([np.arange(n), columns]),
+                  np.repeat(["=", "<"], [len(od_pairs), len(distinct)]),
+                  np.concatenate([self._model_demand(od_pairs), capacity[distinct]]))
 
-        self.K = defaultdict(list) # K[od] = {1, 2, ...}
-        self.E = defaultdict(list) # E[v, t] = [(od, j), ...]
+    def _build_elastic_model(self, m):
+        """
+        Modello elastico del CPA (workflow/specs/repair-elastic.md): come il repair model, ma un cammino resta utilizzabile
+        anche se passa da risorse sature (la capacità effettiva può salire fino alla capacità piena con τ), quindi si
+        escludono solo i nodi a capacità zero. τ_(v,t) ≤ λ^fix = capacità − capacità residua; nessuna τ dove non c'è
+        carico fisso (E2).
+        """
+        # coppie OD ordinate per id: l'ordine del modello decide quale ottimo sceglie Gurobi e quindi i rilasci
+        od_pairs = self._repair_od_pairs()
+        pair_of, kept, resources, columns, residual = self._model_options(od_pairs, residual=True, elastic=True)
+        n = len(kept)
+        distinct, rows = rows_by_first_use(resources)
+        rho = residual[distinct]
+        fixed_load = self.index.capacity[distinct % self.index.n_nodes] - rho
+        with_tau = np.flatnonzero(fixed_load > 0)
 
-        for od_pair, j in self.P.keys():
-            self.K[od_pair].append(j)
-            for t, v in enumerate(self.P[od_pair, j].visits):
-                self.E[v, t].append((od_pair, j))
+        variables = m.addMVar(n + len(with_tau), lb=0, ub=np.concatenate([np.full(n, GRB.INFINITY), fixed_load[with_tau]]),
+                              obj=np.repeat([0.0, 1.0], [n, len(with_tau)]),
+                              vtype=np.repeat([GRB.INTEGER, GRB.CONTINUOUS], [n, len(with_tau)]))
+        add_terms(m, variables, np.concatenate([pair_of, len(od_pairs) + rows, len(od_pairs) + with_tau]),
+                  np.concatenate([np.arange(n), columns, n + np.arange(len(with_tau))]),
+                  np.repeat(["=", "<"], [len(od_pairs), len(distinct)]),
+                  np.concatenate([self._model_demand(od_pairs), rho]),
+                  np.repeat([1.0, -1.0], [n + len(columns), len(with_tau)]))
 
-        self.x = self.m.addVars([(od.id, j) for (od, j) in self.P.keys()], vtype=GRB.INTEGER)
+        def excess():
+            load = np.bincount(rows, weights=variables.X[columns], minlength=len(distinct))
+            over = np.flatnonzero(load > rho)
+            return zip(map(self.index.resource, distinct[over].tolist()), (load[over] - rho[over]).tolist())
+        return excess
 
+    def _model_options(self, od_pairs: list, residual: bool, elastic: bool = False) -> tuple:
+        """
+        Cammini del modello e loro risorse: (coppia OD di ogni cammino, [(coppia OD, cammino)], risorse dei cammini uno dopo
+        l'altro, cammino a cui appartiene ogni risorsa, capacità di ogni risorsa). residual: capacità residua del repair e
+        soli cammini con capacità residua positiva su tutte le risorse (elastic: capacità piena positiva).
+        """
+        index = self.index
+        blocks = [index.pair(od) for od in od_pairs]
+        numbers = np.concatenate([b.numbers for b in blocks])
+        lengths = np.concatenate([b.lengths for b in blocks])
+        pair_of = np.repeat(np.arange(len(blocks)), [len(b.lengths) for b in blocks])
+        columns = np.repeat(np.arange(len(lengths)), lengths)
+        kept = [(i, path) for i, od in enumerate(od_pairs) for path in od.all_paths]
 
-    def _set_constraints(self):
-        if self.critical_resources:
-            self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for j in self.K[od_pair]) == sum(1 for a in od_pair.agents if a in self.critical_resources.released_units) for od_pair in self._repair_od_pairs())
-            self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for (od_pair, j) in self.E[v, t]) <= self.critical_resources.left_caps.get((v, t), self.G.nodes[v]["capacity"]) for (v, t) in self.E.keys())
-        else:
-            self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for j in self.K[od_pair]) == len(od_pair.agents) for od_pair in self.od_pairs)
-            self.m.addConstrs(gp.quicksum(self.x[od_pair.id, j] for (od_pair, j) in self.E[v, t]) <= self.G.nodes[v]["capacity"] for (v, t) in self.E.keys())
+        capacity = full = np.tile(index.capacity, int(lengths.max()))
+        if residual:
+            capacity = full.copy()
+            left = self.critical_resources.left_caps
+            fixed = np.fromiter(map(index.number, left), dtype=np.int64, count=len(left))
+            values = np.fromiter(left.values(), dtype=capacity.dtype, count=len(left))
+            inside = fixed < len(capacity)          # risorse oltre l'ultimo istante dei cammini del modello: non servono
+            capacity[fixed[inside]] = values[inside]
 
+            usable = np.ones(len(lengths), dtype=bool)
+            usable[columns[(full if elastic else capacity)[numbers] <= 0]] = False
+            if not usable.all():
+                keep = usable[columns]
+                numbers, columns = numbers[keep], (np.cumsum(usable) - 1)[columns[keep]]
+                pair_of = pair_of[usable]
+                kept = [option for option, ok in zip(kept, usable.tolist()) if ok]
+        return pair_of, kept, numbers, columns, capacity
 
-
-    def _set_block_model(self) -> None:
-        self.P = {(od_pair, j): p for od_pair in self.od_pairs for j, p in enumerate(od_pair.all_paths)}
-        rows = {}                                   # (t, v) -> riga, in ordine di prima apparizione come in _set_constraints
-        entries = np.array([rows.setdefault(r, len(rows)) for p in self.P.values() for r in enumerate(p.visits)])
-        columns = np.repeat(np.arange(len(self.P)), [len(p.visits) for p in self.P.values()])
-        n_paths = [len(od_pair.all_paths) for od_pair in self.od_pairs]
-        delays = [len(p.visits) - self.SP[od_pair.src, od_pair.dst] for (od_pair, _), p in self.P.items()]
-
-        self.x = self.m.addMVar(len(self.P), lb=0, obj=np.array(delays, dtype=float), vtype=GRB.INTEGER)
-        add_rows(self.m, self.x, np.concatenate([np.arange(len(self.P)), columns[np.argsort(entries, kind="stable")]]),
-                 np.concatenate([n_paths, np.bincount(entries, minlength=len(rows))]),
-                 ["="] * len(n_paths) + ["<"] * len(rows),
-                 [len(od_pair.agents) for od_pair in self.od_pairs] + [self.G.nodes[v]["capacity"] for _, v in rows])
-
-    def _read_block_solution(self) -> None:
-        self.x = {(od_pair.id, j): Solved_Variable(v) for (od_pair, j), v in zip(self.P, self.x.X.tolist())}
+    def _model_demand(self, od_pairs: list) -> list[int]:
+        """Agenti da assegnare per ogni coppia OD: tutti, o solo quelli rilasciati nel repair."""
+        if not self.critical_resources:
+            return [len(od.agents) for od in od_pairs]
+        released = self.critical_resources.released_units
+        return [sum(a in released for a in od.agents) for od in od_pairs]
 
 
     def _assign_solutions(self):
         if self.status == "OPTIMAL" and self.m.SolCount > 0:
-            not_assigned_agents = {od_pair.id: [a for a in od_pair.agents] for od_pair in self.od_pairs} if not self.critical_resources else {od_pair.id: [a for a in od_pair.agents if a in self.critical_resources.released_units] for od_pair in self._repair_od_pairs()}
-            for (od_pair, j), p in self.P.items():
-                n_agents = round(self.x[od_pair.id, j].X)
-                if n_agents > 0:
-                    delay = len(p.visits) - self.SP[od_pair.src, od_pair.dst]
-                    for i in range(n_agents):
-                        a = not_assigned_agents[od_pair.id][i]
-                        a.path = Path(list(p.visits))
-                        a.delay = delay
-                    del not_assigned_agents[od_pair.id][:n_agents]
+            released = self.critical_resources.released_units if self.critical_resources else None
+            to_assign = [iter([a for a in od.agents if released is None or a in released]) for od in self._model_pairs]
+            n_agents = np.rint(self.x.X).astype(int)
+            for option in np.flatnonzero(n_agents > 0).tolist():
+                i, path = self._model_paths[option]
+                od = self._model_pairs[i]
+                delay = len(path) - self.SP[od.src, od.dst]
+                for _ in range(n_agents[option]):
+                    a = next(to_assign[i])
+                    a.path = path
+                    a.delay = delay
 
 
     # ------------------------------------------------------------------ passo di miglioramento
@@ -237,10 +241,9 @@ class MCPA_Heuristic_Solver(General_Solver):
             sp = self.SP[od.src, od.dst]
             options = {}
             for p in od.all_paths:
-                visits = tuple(p.visits)
-                if visits not in options:
-                    options[visits] = len(visits) - sp
-            fixed = Counter(tuple(a.path.visits) for a in od.agents if a not in released)
+                if p not in options:
+                    options[p] = len(p) - sp
+            fixed = Counter(a.path for a in od.agents if a not in released)
             for visits in fixed:
                 # un cammino attuale fuori dai candidati (non dovrebbe succedere) resta un'opzione: la soluzione attuale
                 # deve essere ammissibile per il modello
@@ -281,7 +284,7 @@ class MCPA_Heuristic_Solver(General_Solver):
             blocked = zone.blocked.get(od.id)
             model_agents = []
             for a in sorted(od.agents, key=lambda a: a.id):
-                visits = tuple(a.path.visits)
+                visits = a.path
                 if self._imp_blocked_ids is not None:
                     # passo a finestre: bloccati = gli agenti bloccati nella soluzione del repair (W6)
                     is_blocked = a.id in self._imp_blocked_ids
@@ -304,7 +307,7 @@ class MCPA_Heuristic_Solver(General_Solver):
         users = defaultdict(list)                   # (nodo, tempo) -> variabili che lo usano
         for key in zone.entities:
             e = by_key[key]
-            current = Counter(tuple(a.path.visits) for a in self._imp_agents[key])
+            current = Counter(a.path for a in self._imp_agents[key])
             opts = []
             for visits in zone.usable[key]:
                 res = self._option_resources(e, visits)
@@ -355,7 +358,7 @@ class MCPA_Heuristic_Solver(General_Solver):
             rel = [a for a in agents if a in released]
 
             def take(a, visits):
-                a.path = Path(list(visits))
+                a.path = visits
                 a.delay = cost[visits]
 
             def plan_fixed(keep_current):
@@ -363,7 +366,7 @@ class MCPA_Heuristic_Solver(General_Solver):
                 left = Counter(slots)
                 plan, pending = {}, []
                 for a in fixed:
-                    visits = tuple(a.path.visits)
+                    visits = a.path
                     if keep_current and left[visits] > 0:
                         left[visits] -= 1
                         plan[a] = visits
@@ -384,14 +387,14 @@ class MCPA_Heuristic_Solver(General_Solver):
                 raise RuntimeError(f"coppia OD {key}: un agente fisso pagherebbe più di prima (regola violata)")
             for a in fixed:
                 visits = plan[a]
-                if visits != tuple(a.path.visits):
+                if visits != a.path:
                     down += cost[visits] < a.delay
                     moved += 1
                     take(a, visits)
             slots = Counter(free)
             pending = []
             for a in rel:
-                visits = tuple(a.path.visits)
+                visits = a.path
                 if slots[visits] > 0:
                     slots[visits] -= 1
                 else:
@@ -422,7 +425,7 @@ class MCPA_Heuristic_Solver(General_Solver):
         self._win_node = {v: i for i, v in enumerate(nodes)}
         self._win_capacity = np.array([self.G.nodes[v]["capacity"] for v in nodes])
         self._win_agents = {od.id: sorted(od.agents, key=lambda a: a.id) for od in self.od_pairs}
-        self._win_horizon = max(max(len(a.path.visits) for a in self.A),
+        self._win_horizon = max(max(len(a.path) for a in self.A),
                                 max(len(o) for k in zone.entities for o in zone.usable[k]))
         self._win_paths = {}
         by_key = {e.key: e for e in entities}
@@ -450,14 +453,14 @@ class MCPA_Heuristic_Solver(General_Solver):
     def _start_window_load(self) -> None:
         self._imp_load = np.zeros(len(self._win_node) * self._win_horizon, dtype=np.int32)
         for a in self.A:
-            self._imp_load[self._path_resources(tuple(a.path.visits))] += 1
+            self._imp_load[self._path_resources(a.path)] += 1
         self._win_now = {key: self._agents_per_option(key) for key in self._win_options}
 
     def _agents_per_option(self, key) -> np.ndarray:
         position = self._win_options[key].position
         now = np.zeros(len(position), dtype=np.int64)
         for a in self._imp_agents[key]:
-            i = position.get(tuple(a.path.visits))
+            i = position.get(a.path)
             if i is None:
                 raise RuntimeError(f"coppia OD {key}: cammini attuali fuori dalle opzioni utilizzabili")
             now[i] += 1
@@ -466,8 +469,8 @@ class MCPA_Heuristic_Solver(General_Solver):
     def _update_window_load(self, state) -> None:
         for a, path, _ in state:
             if a.path is not path:
-                self._imp_load[self._path_resources(tuple(path.visits))] -= 1
-                self._imp_load[self._path_resources(tuple(a.path.visits))] += 1
+                self._imp_load[self._path_resources(path)] -= 1
+                self._imp_load[self._path_resources(a.path)] += 1
         for key in self._imp_vars:                  # solo le coppie cambiate (_read_window_solution)
             self._win_now[key] = self._agents_per_option(key)
 
@@ -541,7 +544,7 @@ class MCPA_Heuristic_Solver(General_Solver):
             blocked = zone.blocked.get(od.id)
             if blocked is None:
                 continue
-            ids = {a.id for a in od.agents if a not in released and tuple(a.path.visits) == blocked[0]}
+            ids = {a.id for a in od.agents if a not in released and a.path == blocked[0]}
             if len(ids) != blocked[1]:
                 raise RuntimeError(f"coppia OD {od.id}: {len(ids)} agenti bloccati invece di {blocked[1]}")
             blocked_ids |= ids
@@ -557,10 +560,10 @@ class MCPA_Heuristic_Solver(General_Solver):
                 if a in released:
                     raise RuntimeError(f"agente rilasciato {a.id} fuori dalla zona del passo di miglioramento")
                 cost += a.delay
-                for t, v in enumerate(a.path.visits):
+                for t, v in enumerate(a.path):
                     load[v, t] += 1
         self._imp_outside = (load, cost, zone_ods)
-        return {a.id: tuple(a.path.visits) for a in self.A}
+        return {a.id: a.path for a in self.A}
 
     def _window_state(self, entities, zone):
         # cammini e ritardi degli agenti delle coppie della finestra, per tornare indietro (N9.3)
@@ -579,7 +582,7 @@ class MCPA_Heuristic_Solver(General_Solver):
         for a in self.A:
             if a in released:
                 continue
-            if tuple(a.path.visits) != snapshot[a.id]:
+            if a.path != snapshot[a.id]:
                 moved += 1
                 if a.delay > self._imp_ref_delay[a.id]:
                     raise RuntimeError(f"agente fisso {a.id}: ritardo {self._imp_ref_delay[a.id]} -> {a.delay} "
@@ -600,10 +603,9 @@ class MCPA_Heuristic_Solver(General_Solver):
             sp = self.SP[od.src, od.dst]
             options = {}
             for p in od.all_paths:
-                visits = tuple(p.visits)
-                if visits not in options:
-                    options[visits] = len(visits) - sp
-            current = Counter(tuple(a.path.visits) for a in od.agents)
+                if p not in options:
+                    options[p] = len(p) - sp
+            current = Counter(a.path for a in od.agents)
             for visits in current:
                 # un cammino attuale fuori dai candidati resta un'opzione: la soluzione attuale deve essere ammissibile
                 options.setdefault(visits, len(visits) - sp)
@@ -628,7 +630,7 @@ class MCPA_Heuristic_Solver(General_Solver):
                 raise RuntimeError(f"coppia OD {key}: {sum(slots.values())} posti per {len(od.agents)} agenti")
             pending = []
             for a in sorted(od.agents, key=lambda a: a.id):
-                visits = tuple(a.path.visits)
+                visits = a.path
                 if slots[visits] > 0:
                     slots[visits] -= 1
                 else:
@@ -639,6 +641,6 @@ class MCPA_Heuristic_Solver(General_Solver):
                 delay = len(visits) - sp
                 changes["moved"] += 1
                 changes["down"] += delay < a.delay
-                a.path = Path(list(visits))
+                a.path = visits
                 a.delay = delay
         return changes

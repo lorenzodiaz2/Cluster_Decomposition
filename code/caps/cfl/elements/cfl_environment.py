@@ -1,14 +1,13 @@
 import math
 import random
 from collections import defaultdict
-import multiprocessing as mp
 from typing import Callable
 
 from caps.cfl.elements.cfl_cluster import CFL_Cluster
 from caps.cfl.elements.client import Client, Resource_Weights
 from caps.cfl.elements.facility import Facility
 from caps.general.general_environment import General_Environment, Quadrant, Coord
-from caps.cfl.elements.cfl_parallel import init_cfl, find_facilities_for_clients
+from caps.cfl.elements.facility_finder import Facility_Finder
 from utils.instance_generators import make_hotspots, sample_point_hotspot
 from utils.read_instance import read_literature_instance, LITERATURE_FORMATS
 
@@ -137,7 +136,9 @@ class CFL_Environment(General_Environment):
         if self.generator == "cornuejols":
             self._apply_cornuejols()   # prima della ricerca delle facility più vicine, che usa le capacità
 
-        self._start_parallel()
+        finder = Facility_Finder(self.G, self.facilities)
+        for client in self.elements:
+            finder.assign(client, self.k)
         self.mean_extra_cost = self._mean_extra_cost()
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
         for client in self.elements:
@@ -204,37 +205,6 @@ class CFL_Environment(General_Environment):
             pos = (rng.choice(row_range), rng.choice(col_range))
             if pos in self.G.nodes():
                 return pos
-
-    def _start_parallel(self):
-        client_by_quadrant = defaultdict(list)
-        for c in self.elements:
-            q = self.quadrant_by_element_id[c.id]
-            client_by_quadrant[q].append(c)
-
-        tasks = list(client_by_quadrant.values())
-        # con pochi quadranti (es. famiglie senza quadranti) divido comunque il lavoro tra i processi
-        if len(tasks) < mp.cpu_count():
-            all_clients = [c for task in tasks for c in task]
-            n_chunks = min(mp.cpu_count(), len(all_clients))
-            tasks = [all_clients[i::n_chunks] for i in range(n_chunks)]
-
-        with mp.Pool(
-            processes=mp.cpu_count(),
-            initializer=init_cfl,
-            initargs=(self.G, self.k, self.facilities),
-        ) as pool:
-            results = pool.map(find_facilities_for_clients, tasks)
-
-        self.elements = sorted(
-            (cl for group in results for cl in group),
-            key=lambda cl: cl.id
-        )
-        fac_by_id = {f.id: f for f in self.facilities}
-
-        for c in self.elements:
-            c.k_facilities = [fac_by_id[f.id] for f in c.k_facilities if f.id in fac_by_id]
-            c.all_facilities = [fac_by_id[f.id] for f in c.all_facilities if f.id in fac_by_id]
-
 
     def _build_weight(self):
         return {i: 1 for i in range(len(self.elements))}   # -> ogni cliente ha peso 1 per l'albero filogenetico

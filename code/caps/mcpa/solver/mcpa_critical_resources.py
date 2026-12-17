@@ -34,25 +34,14 @@ class MCPA_Critical_Resources(General_Critical_Resources):
         self.agents_per_resource = defaultdict(set)
         self.agents = [a for od in self.elements for a in od.agents]
         for a in self.agents:
-            for t, v in enumerate(a.path.visits):
-                self.agents_per_resource[(v, t)].add(a)
+            for t, v in enumerate(a.path):
+                self.agents_per_resource[v, t].add(a)
 
         return {(v, t): (self.capacities[v] - len(agents)) for (v, t), agents in self.agents_per_resource.items()}
 
 
     def _compute_relevant_resources(self):
-        self.od_by_agent = {}
-        self.paths_by_od = {}
-        self.resources_by_path = {}
-
-        for od in self.elements:
-            all_paths_visits = [tuple(p.visits) for p in od.all_paths]
-            self.paths_by_od[od] = all_paths_visits
-            for path_visits in all_paths_visits:
-                self.resources_by_path[path_visits] = [(path_visits[t], t) for t in range(len(path_visits))]
-
-            for a in od.agents:
-                self.od_by_agent[a] = od
+        self.od_by_agent = {a: od for od in self.elements for a in od.agents}
 
         self.violated_od_pairs = {
             self.od_by_agent[a]
@@ -64,13 +53,7 @@ class MCPA_Critical_Resources(General_Critical_Resources):
         if not involved:
             return None
 
-        rel = {
-            r
-            for od in involved
-            for path_visits in self.paths_by_od[od]
-            for r in self.resources_by_path[path_visits]
-        }
-        return rel
+        return {(v, t) for od in involved for path in od.all_paths for t, v in enumerate(path)}
 
 
     def _compute_score(self, candidate: Agent):
@@ -81,16 +64,16 @@ class MCPA_Critical_Resources(General_Critical_Resources):
 
     def _option_weights(self, od: OD_Pair) -> list[float]:
         """
-        π(o) dei cammini candidati della coppia OD, nello stesso ordine di paths_by_od: ∝ peso del ritardo in più rispetto
+        π(o) dei cammini candidati della coppia OD, nello stesso ordine di all_paths: ∝ peso del ritardo in più rispetto
         al cammino minimo, normalizzati sui cammini della coppia (come in OD_Pair.build_visits_count, ma sui cammini
         attuali: dopo un'estensione dell'orizzonte da parte dei cluster i pesi della similarità non vengono ricalcolati).
         """
-        paths = self.paths_by_od[od]
+        paths = od.all_paths
         cached = self._option_weights_cache.get(od)
         if cached is not None and len(cached) == len(paths):
             return cached
         weighting, beta = self.option_weighting
-        min_len = len(od.k_shortest_paths[0].visits)
+        min_len = len(od.k_shortest_paths[0])
         raw = []
         for visits in paths:
             c = len(visits) - min_len
@@ -119,25 +102,24 @@ class MCPA_Critical_Resources(General_Critical_Resources):
           3. numero di risorse critiche sul cammino attuale (nei giri elastici: risorse con d_r > 0)
           4. -id dell'agente: spareggio finale deterministico
         """
-        a_visits = tuple(candidate.path.visits)
+        a_visits = candidate.path
         own = {(v, t) for t, v in enumerate(a_visits)}
         od = self.od_by_agent[candidate]
         weights = self._option_weights(od)
+        residuals = self.residuals
 
         mass = 0.0
         best_increase = float("inf")
-        for visits, w in zip(self.paths_by_od[od], weights):
+        for visits, w in zip(od.all_paths, weights):
             if visits == a_visits:
                 continue
-            free = True
-            for (v, t) in self.resources_by_path[visits]:
-                res = self.residuals.get((v, t), self.capacities[v] - len(self.agents_per_resource.get((v, t), ())))
-                if (v, t) in own:
-                    res += 1
-                if res < 1:
-                    free = False
+            for r in zip(visits, range(len(visits))):
+                res = residuals.get(r)
+                if res is None:
+                    res = self._residual_without_entry(r)
+                if res < 1 and (res < 0 or r not in own):
                     break
-            if free:
+            else:                   # nessuna risorsa piena: alternativa libera
                 mass += w
                 best_increase = min(best_increase, len(visits) - len(a_visits))
 
@@ -153,19 +135,20 @@ class MCPA_Critical_Resources(General_Critical_Resources):
           3. -(aumento di ritardo) verso l'alternativa che determina lo score (a parità di residuo minimo, la più corta)
           4. -id dell'agente: spareggio finale deterministico
         """
-        a_visits = tuple(candidate.path.visits)
+        a_visits = candidate.path
         own = {(v, t) for t, v in enumerate(a_visits)}  # risorse che il candidato libererebbe
-        alternatives = (visited_nodes for visited_nodes in self.paths_by_od[self.od_by_agent[candidate]] if visited_nodes != a_visits)
+        alternatives = (path for path in self.od_by_agent[candidate].all_paths if path != a_visits)
 
         score = float("-inf")
         best_len = None
         for alternative in alternatives:
             alt_len = len(alternative)
             _min = float("inf")
-            for (v, t) in self.resources_by_path[alternative]:
-                occ = len(self.agents_per_resource.get((v, t), ()))
-                res = self.residuals.get((v, t), self.capacities[v] - occ)
-                if (v, t) in own:
+            for r in zip(alternative, range(alt_len)):
+                res = self.residuals.get(r)
+                if res is None:
+                    res = self._residual_without_entry(r)
+                if r in own:
                     res += 1
                 if res < _min:
                     _min = res
@@ -180,11 +163,16 @@ class MCPA_Critical_Resources(General_Critical_Resources):
         return score, n_critical, -delay_increase, -candidate.id
 
 
+    def _residual_without_entry(self, resource) -> int:
+        # risorsa che non è in residuals: capacità meno gli agenti che la usano (di norma nessuno)
+        return self.capacities[resource[0]] - len(self.agents_per_resource.get(resource, ()))
+
+
     def _get_candidates(self, resource):
         return self.agents_per_resource.get(resource, ())
 
     def _recompute(self, agent: Agent):
-        for t, v in enumerate(agent.path.visits):
+        for t, v in enumerate(agent.path):
             key = (v, t)
             self.agents_per_resource[key].discard(agent)
             if len(self.agents_per_resource[key]) == 0:
@@ -218,7 +206,7 @@ class MCPA_Critical_Resources(General_Critical_Resources):
 
     def _unit_resources(self, agent: Agent):
         # rilasciare un agente libera un'unità su tutte le risorse del suo cammino
-        return [(v, t) for t, v in enumerate(agent.path.visits)]
+        return [(v, t) for t, v in enumerate(agent.path)]
 
     # ----- repair per componenti (caps/general/component_repair.py) -----
 
@@ -229,7 +217,7 @@ class MCPA_Critical_Resources(General_Critical_Resources):
         return od.id
 
     def _entity_option_resources(self, od: OD_Pair) -> set:
-        return {r for path_visits in self.paths_by_od[od] for r in self.resources_by_path[path_visits]}
+        return {(v, t) for path in od.all_paths for t, v in enumerate(path)}
 
     def _violated_entities(self) -> set:
         return {self.od_by_agent[a] for vr in self.violated_resources for a in self.agents_per_resource.get(vr, ())}
@@ -237,7 +225,7 @@ class MCPA_Critical_Resources(General_Critical_Resources):
     def _close_units(self, agents, state_before) -> None:
         # gli agenti della componente risolta tornano carico fisso con il cammino appena assegnato
         for a in agents:
-            for t, v in enumerate(a.path.visits):
+            for t, v in enumerate(a.path):
                 self.agents_per_resource[(v, t)].add(a)
             self.released_units.discard(a)
             self.locked_units.add(a)
@@ -245,7 +233,7 @@ class MCPA_Critical_Resources(General_Critical_Resources):
     def _reopen_units(self, agents, state_before) -> None:
         # gli agenti tornano rilasciati: il loro cammino attuale non occupa più capacità
         for a in agents:
-            for t, v in enumerate(a.path.visits):
+            for t, v in enumerate(a.path):
                 key = (v, t)
                 self.agents_per_resource[key].discard(a)
                 if not self.agents_per_resource[key]:
@@ -254,10 +242,6 @@ class MCPA_Critical_Resources(General_Critical_Resources):
             self.released_units.add(a)
 
     def _finalize_release(self):
-        fixed = set(self.agents) - self.released_units
-        used_caps = defaultdict(int)
-        for agent in fixed:
-            for t, v in enumerate(agent.path.visits):
-                used_caps[v, t] += 1
-        self.left_caps = {(v, t): self.G.nodes[v]["capacity"] - used_cap for (v, t), used_cap in used_caps.items()}
-        self.critical_od_pairs = set(od_pair for od_pair in self.elements if any(agent in self.released_units for agent in od_pair.agents))
+        # capacità residua delle risorse con agenti fissi (agents_per_resource contiene solo quelli)
+        self.left_caps = {(v, t): self.capacities[v] - len(agents) for (v, t), agents in self.agents_per_resource.items() if agents}
+        self.critical_od_pairs = {self.od_by_agent[a] for a in self.released_units}

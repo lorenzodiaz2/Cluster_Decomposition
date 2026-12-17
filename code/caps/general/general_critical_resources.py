@@ -156,6 +156,8 @@ class General_Critical_Resources(ABC):
         heap = [(-v, self._residual_of(r), r) for r, v in d.items()]
         heapq.heapify(heap)
         uncovered = 0
+        # lo score vede come critiche le risorse ancora da liberare (CPA: risorse con d_r > 0 sul cammino): le chiavi di d
+        critical = self.critical_resources = set(d)
         while d:
             entry = heapq.heappop(heap)
             r = entry[2]
@@ -170,10 +172,9 @@ class General_Critical_Resources(ABC):
             if not candidates:
                 uncovered += 1
                 del d[r]
+                critical.discard(r)
                 continue
 
-            # lo score vede come critiche le risorse ancora da liberare (CPA: risorse con d_r > 0 sul cammino)
-            self.critical_resources = set(d)
             self._assign_scores(candidates)
             best = max(self.scores, key=self.scores.get)
 
@@ -183,6 +184,7 @@ class General_Critical_Resources(ABC):
                 watched.append(r)
             before = {q: self._residual_of(q) for q in watched}
             self._recompute(best)
+            critical.update(watched)            # _recompute può aver tolto le risorse toccate: escono solo quando escono da d
             freed_on_r = self._residual_of(r) - before[r]
             for q in watched:
                 freed = self._residual_of(q) - before[q]
@@ -190,6 +192,7 @@ class General_Critical_Resources(ABC):
                     d[q] -= freed
                     if d[q] <= EPS_RELEASE:
                         del d[q]
+                        critical.discard(q)
                     else:
                         heapq.heappush(heap, (-d[q], self._residual_of(q), q))
             # r è tra le risorse controllate: se il rilascio ha liberato qualcosa su r, la sua voce è già stata rimessa
@@ -198,6 +201,7 @@ class General_Critical_Resources(ABC):
                 # il rilascio non ha liberato nulla su r (non dovrebbe succedere): si evita di ripeterlo all'infinito
                 uncovered += 1
                 del d[r]
+                critical.discard(r)
 
         self.critical_resources = set()
         self._heap = []

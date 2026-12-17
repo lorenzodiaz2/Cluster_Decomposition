@@ -24,7 +24,6 @@ import main_cfl as cfl
 from caps.cfl.scalability.cfl_runner import CFL_Runner
 from caps.mcpa.scalability.mcpa_runner import MCPA_Runner
 from stress_test import MACHINE, THREADS, check_license, save_machine_info
-from utils import implementation
 
 
 OUT = f"results/partition_test_{MACHINE}"
@@ -174,7 +173,6 @@ if __name__ == "__main__":
 
     if not args.report:
         check_license()
-        implementation.configure(fast_similarity=True)      # stessi valori della versione completa, solo più veloce
         for problem in args.problem:
             run_problem(problem, test_settings(problem), os.path.join(OUT, problem), args.threads, CAMPAIGN[problem])
     report(OUT)

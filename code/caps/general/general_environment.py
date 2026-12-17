@@ -1,3 +1,4 @@
+from collections import Counter
 import random
 import time
 from typing import Callable, Hashable, Optional, TypeVar, Any
@@ -361,7 +362,6 @@ class General_Environment(ABC):
 
         for cluster in self.clusters:
             hs = solver_maker(self, cluster)
-            hs.block_build = True
             hs.solve()
             hs.release_model()
             self.clusters_solvers.append(hs)
@@ -668,8 +668,8 @@ class General_Environment(ABC):
                 self.congestion_gini = 0.0
 
             # Cross-Cluster Footprint Density
-            n_cross = sum(
-                1 for r in active_res if sum(1 for c_occ in self._cluster_occ_cache if c_occ.get(r, 0) > 0) > 1)
+            clusters_of = Counter(r for c_occ in self._cluster_occ_cache for r, occ in c_occ.items() if occ > 0)
+            n_cross = sum(1 for n_clusters in clusters_of.values() if n_clusters > 1)
             self.cross_cluster_footprint_density = n_cross / n_active_res
         else:
             self.critical_resources_ratio = 0.0

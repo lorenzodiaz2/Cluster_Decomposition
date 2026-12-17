@@ -290,28 +290,24 @@ def check_references(out_dir: str, settings_list: list[CFL_Instance_Settings], r
 
 
 def run_scale_batch(out_dir: str, settings_list: list[CFL_Instance_Settings], label_fn, run_global: bool = True,
-                    fast_similarity: bool = True, nodefile: bool = True, nb_max_size: float | None = None,
-                    nb_target_time: float | None = None) -> None:
+                    nodefile: bool = True, nb_max_size: float | None = None, nb_target_time: float | None = None) -> None:
     """
-    Lotti della prova di scala e del pilota: similarità veloce e NodefileStart solo qui; le altre campagne restano come
-    sono. run_global = False: run "solo euristica" che riusano il modello completo già risolto nella stessa cartella; se
-    per un'istanza manca il run di riferimento ci si ferma prima di iniziare (altrimenti il runner scriverebbe una riga
-    di errore, che alla ripresa verrebbe saltata).
+    Lotti della prova di scala e del pilota: NodefileStart solo qui; le altre campagne restano come sono. run_global = False:
+    run "solo euristica" che riusano il modello completo già risolto nella stessa cartella; se per un'istanza manca il run
+    di riferimento ci si ferma prima di iniziare (altrimenti il runner scriverebbe una riga di errore, che alla ripresa
+    verrebbe saltata).
     """
     import gurobipy as gp
-    from utils import implementation
     # nb_max_size, nb_target_time: solo per il passo a vicinati (workflow/specs/improvement-neighbourhoods.md)
     runner = CFL_Runner(out_dir, threads=THREADS, nb_max_size=nb_max_size, nb_target_time=nb_target_time)
     if not run_global:
         check_references(out_dir, settings_list, runner)
-    implementation.configure(fast_similarity=fast_similarity)
     if nodefile:
         gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
     try:
         runner.run_all(settings_list, run_global=run_global, label_fn=label_fn)
     finally:
         gp.setParam("NodefileStart", gp.GRB.INFINITY)
-        implementation.configure(fast_similarity=False)
 
 
 def run_scale(variant: str) -> None:
@@ -327,13 +323,13 @@ def run_pilot_fr(variant: str) -> None:
         run_scale_batch(OUT_SCALE["sd"], campaign_pilot_fr("sd"), block_label_pilot, run_global=False)
     else:
         run_scale_batch(OUT_A["ss"], campaign_pilot_fr("ss"), block_label_pilot, run_global=False,
-                        fast_similarity=False, nodefile=False)
+                        nodefile=False)
 
 
 # ----- repair elastico + passo di miglioramento (workflow/specs/repair-improvement.md, Task 3b) -----
 # solo euristica, riusando il modello completo già risolto: SS-CFL sulle 120 istanze della A1 (cartella della campagna A,
-# similarità e parametri di Gurobi come lì), MS-CFL sulle 18 istanze di scale_random (cartella e impostazioni del lotto
-# di scala: similarità veloce e NodefileStart). Il lotto si ferma prima di iniziare se manca un riferimento
+# parametri di Gurobi come lì), MS-CFL sulle 18 istanze di scale_random (cartella e impostazioni del lotto
+# di scala: NodefileStart). Il lotto si ferma prima di iniziare se manca un riferimento
 # metodo finale (workflow/specs/repair-improvement.md, Task 7): come sopra, con il repair model senza obiettivo (I11);
 # stesse istanze, id diversi da quelli del lotto repair_improve
 FINAL_METHOD = dict(repair_mode="elastic", improve=True, repair_objective=False)
@@ -359,7 +355,7 @@ def repair_improve_folder(variant: str) -> str:
 def run_repair_improve(variant: str, final: bool = False) -> None:
     if variant == "ss":
         run_scale_batch(OUT_A["ss"], campaign_repair_improve("ss", final), block_label_repair_improve, run_global=False,
-                        fast_similarity=False, nodefile=False)
+                        nodefile=False)
     else:
         run_scale_batch(OUT_SCALE_RANDOM["sd"], campaign_repair_improve("sd", final), block_label_repair_improve,
                         run_global=False)

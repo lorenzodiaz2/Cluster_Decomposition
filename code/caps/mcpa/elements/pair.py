@@ -1,10 +1,11 @@
 import math
-from collections import defaultdict
-from itertools import islice
-import networkx as nx
 from caps.mcpa.elements.agent import Agent
-from caps.mcpa.elements.path import Path
+from caps.mcpa.elements.shortest_paths import Path_Finder
 import utils.parallel as parallel
+
+# cammino nel tempo: tupla di nodi della griglia, uno per istante (la posizione t è il nodo occupato al tempo t)
+Path = tuple
+
 
 class OD_Pair:
     def __init__(self, pair_id, src, dst, agents):
@@ -12,58 +13,42 @@ class OD_Pair:
         self.src = src
         self.dst = dst
         self.k_shortest_paths: list[Path] = []
-        self.delayed_shortest_paths: dict[int, list[Path]] = defaultdict(list)
-        self.all_paths: list[Path] = []
+        self.all_paths: list[Path] = []     # k_shortest_paths, poi le versioni con partenza ritardata
         self.agents: list[Agent] = agents
         self.T = 0
-        self.visit_counts = None
+        self.visit_counts: dict[int, float] | None = None
 
     def __str__(self) -> str:
         return f"id = {self.id}    {self.src} , {self.dst}    ->    {len(self.agents)} agents,    {len(self.k_shortest_paths)} shortest paths"
 
 
-    def compute_k_shortest_paths(self, G, k, sim_method) -> None:
-        gen = nx.shortest_simple_paths(G, self.src, self.dst)
-        self.k_shortest_paths = [Path(p) for p in islice(gen, k)]
-        self.T = len(self.k_shortest_paths[-1].visits) ###########################
+    def compute_k_shortest_paths(self, finder: Path_Finder, k: int, sim_method, grid_side: int) -> None:
+        self.k_shortest_paths = [tuple(p) for p in finder.k_shortest_paths(self.src, self.dst, k)]
+        self.T = len(self.k_shortest_paths[-1]) ###########################
         self.delay_shortest_paths(self.T)
         weighting, beta = sim_method
-        self.build_visits_count(weighting, beta)      ############################
+        self.build_visits_count(weighting, beta, grid_side)      ############################
 
 
     def delay_shortest_paths(self, T: int) -> None:
-        for idx, base_path in enumerate(self.k_shortest_paths):
-            L = len(base_path.visits) - 1
-            tau_max = T - L
-            if tau_max <= 0:
-                continue
-
-            seen = {tuple(p.visits) for p in self.delayed_shortest_paths[idx]}
-
-            for tau in range(1, tau_max + 1):
-                visits_ext = [self.src] * tau + list(base_path.visits)
-                if tuple(visits_ext) in seen:
-                    continue
-                self.delayed_shortest_paths[idx].append(Path(visits_ext))
-        self.all_paths = self._get_all_paths()
-
-    def _get_all_paths(self):
-        all_paths = list(self.k_shortest_paths)
-        for paths_list in self.delayed_shortest_paths.values():
-            all_paths.extend(paths_list)
-        return all_paths
+        """all_paths con orizzonte T: ogni cammino parte anche in ritardo, finché arriva entro T passi."""
+        self.all_paths = list(self.k_shortest_paths)
+        for path in self.k_shortest_paths:
+            self.all_paths += [(self.src,) * tau + path for tau in range(1, T - len(path) + 2)]
 
 
-
-
-    def build_visits_count(self, weighting: str, beta: float | None):
+    def build_visits_count(self, weighting: str, beta: float | None, grid_side: int):
+        """
+        Impronta della coppia: {risorsa: somma dei pesi delle opzioni che la usano}. La risorsa (nodo (i, j), tempo t) è il
+        numero intero t * grid_side² + i * grid_side + j.
+        """
         paths = self.all_paths
 
-        min_len = len(self.k_shortest_paths[0].visits)
+        min_len = len(self.k_shortest_paths[0])
 
         raw_weights = []
         for path in paths:
-            c = len(path.visits) - min_len
+            c = len(path) - min_len
 
             if weighting == "uniform":
                 w = 1.0
@@ -77,15 +62,16 @@ class OD_Pair:
             raw_weights.append(w)
 
         total_weight = sum(raw_weights)
-        norm_weights = [w / total_weight for w in raw_weights]
 
-        sig = defaultdict(float)
-        for idx, path in enumerate(paths):
-            enc = path.encoded
-            w_norm = norm_weights[idx]
-
-            for t, node_id in enumerate(enc):
-                sig[(t, int(node_id))] += w_norm
+        sig = {}
+        n_nodes = grid_side * grid_side
+        for path, w in zip(paths, raw_weights):
+            w_norm = w / total_weight
+            first = 0
+            for i, j in path:
+                r = first + i * grid_side + j
+                sig[r] = sig.get(r, 0.0) + w_norm
+                first += n_nodes
 
         self.visit_counts = sig
 
@@ -94,7 +80,7 @@ class OD_Pair:
     def similarity_resource_keys(od):
         # risorse su cui somma compute_similarity: le coppie (tempo, nodo) dei cammini candidati (indice inverso della
         # similarità); una coppia senza cammini non condivide nulla e ha similarità 0, come in compute_similarity
-        return list(od.visit_counts.keys()) if od.visit_counts and od.all_paths else []
+        return list(od.visit_counts) if od.visit_counts and od.all_paths else []
 
     @staticmethod
     def compute_similarity(od1, od2) -> float:
@@ -120,4 +106,3 @@ class OD_Pair:
         else:
             sim = 0.0
         return sim
-

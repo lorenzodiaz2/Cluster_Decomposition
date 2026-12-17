@@ -1,21 +1,21 @@
 import networkx as nx
 
+from caps.mcpa.elements.shortest_paths import Path_Finder
+
 
 # ----- calcolo in parallelo dei path candidati delle coppie OD (variabili globali dei processi worker) -----
 
-_GLOBAL_G: nx.Graph | None = None
-_GLOBAL_K: int | None = None
-_GLOBAL_SIM_METHOD: tuple[str, float | None] | None = ("uniform", None)
+_FINDER: Path_Finder | None = None
+_OPTIONS: tuple = ()            # k, sim_method, grid_side: argomenti di OD_Pair.compute_k_shortest_paths
 
 
-def init_mcpa(G: nx.Graph, k: int, sim_method: tuple[str, float | None]):
-    global _GLOBAL_G, _GLOBAL_K, _GLOBAL_SIM_METHOD
-    _GLOBAL_G = G
-    _GLOBAL_K = k
-    _GLOBAL_SIM_METHOD = sim_method
+def init_mcpa(G: nx.Graph, k: int, sim_method: tuple[str, float | None], grid_side: int):
+    global _FINDER, _OPTIONS
+    _FINDER = Path_Finder(G)
+    _OPTIONS = (k, sim_method, grid_side)
 
 
 def compute_paths_for_pairs(od_list):
     for od in od_list:
-        od.compute_k_shortest_paths(_GLOBAL_G, _GLOBAL_K, _GLOBAL_SIM_METHOD)
+        od.compute_k_shortest_paths(_FINDER, *_OPTIONS)
     return od_list

@@ -16,7 +16,7 @@ from caps.cfl.elements.facility import Facility
 #            giusto si riconosce dal numero di valori nel file.
 # Il codice ragiona sempre per unità di domanda (come per le istanze generate): i costi "orlib" si convertono alla
 # lettura in c_ji / d_i (decisione L3). Ogni cliente tiene solo le MAX_STORED_FACILITIES facility più economiche
-# (decisione L5), come find_nearest_facilities per le istanze generate; il grafo ha solo i nodi di clienti e facility,
+# (decisione L5), come Facility_Finder per le istanze generate; il grafo ha solo i nodi di clienti e facility,
 # senza archi (il solver usa solo k_facilities, all_facilities e distances_to_facilities dei clienti).
 
 LITERATURE_FORMATS = ("orlib", "tbed")

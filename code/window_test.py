@@ -25,7 +25,6 @@ import main as cpa
 import main_cfl as cfl
 import partition_test as pt
 from stress_test import MACHINE, THREADS, check_license, save_machine_info
-from utils import implementation
 
 
 OUT = f"results/window_test_{MACHINE}"
@@ -154,7 +153,6 @@ if __name__ == "__main__":
 
     if not args.report:
         check_license()
-        implementation.configure(fast_similarity=True)      # stessi valori della versione completa, solo più veloce
         for batch in [b for b in VERSIONS if b in args.what] or list(VERSIONS):
             for problem in [p for p in PROBLEMS if p in args.what] or PROBLEMS:
                 run_batch(batch, problem, test_settings(batch, problem), os.path.join(OUT, batch, problem), args.threads,

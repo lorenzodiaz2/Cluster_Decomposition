@@ -260,7 +260,7 @@ def run_cfl_stress_test(
                 total = sum(solver.model_times) + sum(solver.resolution_times)
                 has_sol = solver.m.SolCount > 0
                 ub = solver.m.getAttr("ObjVal") if has_sol else None
-                open_ids = {fid for fid, var in solver.x.items() if var.X > 0.5} if has_sol else set()
+                open_ids = set(solver.open_facilities()) if has_sol else set()
                 opening = sum(f.activation_cost for f in env.facilities if f.id in open_ids)
                 row.update({"status": solver.status, "time": total, "n_resolutions": len(solver.resolution_times),
                             "time_limit_reached": solver.status == "TIME_LIMIT" or total >= time_limit,

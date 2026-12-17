@@ -5,6 +5,7 @@ from functools import partial
 import gurobipy as gp
 from gurobipy import GRB, Model
 from abc import ABC, abstractmethod
+from typing import Callable
 
 from caps.general.improvement import IMPROVE_COLUMNS, compute_zone
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS, Neighbourhood_Search
@@ -63,9 +64,6 @@ class General_Solver(ABC):
         nb_target_time: float | None = None
     ):
         self.m = None
-        # modello costruito in blocco (caps/general/block_model.py), stesso modello: per ora solo i cluster (_solve_clusters);
-        # il modello completo e il repair lo costruiscono un pezzo alla volta
-        self.block_build = False
         self.obj_val = None     # valore della soluzione, salvato da release_model
         self.status = None
         self.time_limit = time_limit
@@ -176,8 +174,6 @@ class General_Solver(ABC):
             # altro motivo (niente da rilasciare) lo stato resta il suo (revisione del code-reviewer dell'11/12/2026)
             self.status = "TIME_LIMIT"
             self.budget_exhausted = True
-        if self.block_build and self.m.SolCount > 0:
-            self._read_block_solution()
         self._assign_solutions()
         if not self.repair_objective and self.status == "OPTIMAL":
             # I11: senza obiettivo il repair può attivare risorse che restano senza carico (nel CFL aprire una facility non
@@ -465,20 +461,20 @@ class General_Solver(ABC):
     def _set_window_model(self, m, zone, current_cost: float) -> float:
         """
         Finestre fisse: lo stesso modello di _set_improvement_model su una finestra (zone), costruito in blocco
-        (caps/general/block_model.py) con i dati di _prepare_windows e il carico _imp_load. current_cost = costo della
+        (caps/general/block_model.py) con i dati di _prepare_windows e il carico attuale. current_cost = costo della
         soluzione attuale. Ritorna il costo della parte ferma.
         """
         raise NotImplementedError
 
     def _start_window_load(self) -> None:
         """
-        Finestre fisse: calcola in _imp_load il carico di ogni risorsa nella soluzione attuale. Il carico fermo di una
+        Finestre fisse: calcola il carico di ogni risorsa nella soluzione attuale. Il carico fermo di una
         finestra è questo meno quello delle sue unità libere, senza riscorrere tutte le entità della zona.
         """
         raise NotImplementedError
 
     def _update_window_load(self, state) -> None:
-        """Finestre fisse: aggiorna _imp_load con le entità cambiate rispetto a state (_window_state)."""
+        """Finestre fisse: aggiorna il carico con le entità cambiate rispetto a state (_window_state)."""
         raise NotImplementedError
 
     def _window_cost_change(self, state) -> float:
@@ -569,25 +565,19 @@ class General_Solver(ABC):
         self.m = gp.Model("model")
         self.m.Params.OutputFlag = self.output_flag
 
-        if self.block_build:
-            self._set_block_model()
-        else:
-            self._set_variables()
-            self._set_constraints()
-            self._set_objective()
+        self._build_model()
         if not self.repair_objective:
-            # I11: obiettivo nullo. _set_objective resta chiamato perché nel CFL prepara anche i costi delle coppie
-            self.m.setObjective(gp.LinExpr(), GRB.MINIMIZE)
+            self.m.setObjective(gp.LinExpr(), GRB.MINIMIZE)     # I11: obiettivo nullo
 
         self.model_times.append(time.perf_counter() - start)
 
 
-    def _set_block_model(self) -> None:
-        """Lo stesso modello di _set_variables, _set_constraints e _set_objective senza risorse critiche, in blocco."""
-        raise NotImplementedError
-
-    def _read_block_solution(self) -> None:
-        """Soluzione del modello costruito in blocco, con le variabili come le leggono _assign_solutions e release_model."""
+    @abstractmethod
+    def _build_model(self) -> None:
+        """
+        Variabili, vincoli e obiettivo in self.m, in blocco (caps/general/block_model.py): modello completo o di un cluster senza
+        risorse critiche, modello di riparazione con le risorse critiche.
+        """
         raise NotImplementedError
 
     def _optimize_model(self):
@@ -646,8 +636,7 @@ class General_Solver(ABC):
         m = gp.Model("elastic")
         m.Params.OutputFlag = self.output_flag
         m.Params.TimeLimit = self._model_time_limit()
-        loads, taus = self._set_elastic_model(m)
-        m.setObjective(gp.quicksum(taus), GRB.MINIMIZE)
+        excess_by_resource = self._build_elastic_model(m)
         m.optimize()
 
         status_map = {GRB.OPTIMAL: "OPTIMAL", GRB.TIME_LIMIT: "TIME_LIMIT", GRB.INFEASIBLE: "INFEASIBLE",
@@ -656,8 +645,7 @@ class General_Solver(ABC):
         d, obj, gap = None, None, None
         if m.SolCount > 0:
             d = {}
-            for r, (load, rho) in loads.items():
-                excess = load.getValue() - rho
+            for r, excess in excess_by_resource():
                 if self.INTEGRAL_LOADS:
                     # carichi interi: le x di Gurobi possono scostarsi dall'intero di circa 1e-5 (revisione del
                     # code-reviewer): si arrotonda, così il rumore numerico non diventa un rilascio
@@ -691,10 +679,10 @@ class General_Solver(ABC):
         self.elastic_released.append(released)
         self.elastic_uncovered.append(uncovered)
 
-    def _set_elastic_model(self, m):
+    def _build_elastic_model(self, m) -> Callable:
         """
-        Variabili e vincoli del modello elastico nel modello m. Ritorna (loads, taus): loads = {risorsa: (espressione del
-        carico riassegnato, ρ_r)} per ogni vincolo di capacità, taus = lista delle variabili τ_r.
+        Variabili, vincoli e obiettivo (min Σ τ_r) del modello elastico nel modello m, in blocco. Ritorna una funzione da
+        chiamare a modello risolto: dà le coppie (risorsa r, carico riassegnato − ρ_r), almeno per le risorse in cui è > 0.
         """
         raise NotImplementedError
 
@@ -705,18 +693,6 @@ class General_Solver(ABC):
     def _after_elastic_release(self):
         """Operazioni dopo i rilasci di un giro elastico (CFL: chiusura delle facility rimaste vuote)."""
         pass
-
-    @abstractmethod
-    def _set_variables(self):
-        raise NotImplementedError
-
-    @abstractmethod
-    def _set_constraints(self):
-        raise NotImplementedError
-
-    @abstractmethod
-    def _set_objective(self):
-        raise NotImplementedError
 
     @abstractmethod
     def _handle_infeasibility(self):

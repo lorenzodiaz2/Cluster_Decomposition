@@ -178,7 +178,7 @@ def _refresh_footprints(env: MCPA_Environment, od_ids) -> None:
     weighting, beta = env.sim_method
     for od in env.elements:
         if od.id in ids:
-            od.build_visits_count(weighting, beta)
+            od.build_visits_count(weighting, beta, env.grid_side)
 
 
 def _check_feasibility(env: MCPA_Environment) -> tuple[int, int]:
@@ -189,7 +189,7 @@ def _check_feasibility(env: MCPA_Environment) -> tuple[int, int]:
         if a.path is None:
             missing += 1
             continue
-        for t, v in enumerate(a.path.visits):
+        for t, v in enumerate(a.path):
             occupancy[v, t] += 1
     violated = sum(1 for (v, t), occ in occupancy.items() if occ > env.G.nodes[v]["capacity"])
     return missing, violated

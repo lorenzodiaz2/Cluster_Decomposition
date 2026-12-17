@@ -37,37 +37,59 @@ class CappedAverageLinkage:
         # near[g][h] = somma delle similarità tra i gruppi g e h; None se il gruppo è stato unito. Le coppie che insieme
         # superano M si tolgono subito: le masse crescono soltanto, quindi non si potranno unire mai
         near = [{} for _ in range(n)]
-        heap = []
+        # pairs[g] = heap delle coppie (-similarità media, h, g) di g con i gruppi h creati prima; best = heap con la sola coppia
+        # migliore di ogni gruppo. Le coppie di un gruppo unito restano in pairs[g] e non si guardano più
+        pairs = [[] for _ in range(n)]
         upper = triu(self.S, 1).tocoo()
         for i, j, x in zip(upper.row.tolist(), upper.col.tolist(), upper.data.tolist()):
             if mass[i] + mass[j] <= M:
                 near[i][j] = near[j][i] = x
-                heap.append((-x, i, j))
-        heapq.heapify(heap)
+                pairs[j].append((-x, i, j))
+        for group_pairs in pairs:
+            heapq.heapify(group_pairs)
+        best = [group_pairs[0] for group_pairs in pairs if group_pairs]
+        heapq.heapify(best)
 
-        while heap:
-            _, a, b = heapq.heappop(heap)
-            if near[a] is None or near[b] is None:
-                continue                                    # uno dei due gruppi è già stato unito
+        while best:
+            _, a, b = best[0]
+            if near[b] is None:
+                heapq.heappop(best)                         # b è già stato unito
+                continue
+            if near[a] is None:                             # a è già stato unito: si passa alla prossima coppia di b
+                group_pairs = pairs[b]
+                while group_pairs and near[group_pairs[0][1]] is None:
+                    heapq.heappop(group_pairs)
+                if group_pairs:
+                    heapq.heapreplace(best, group_pairs[0])
+                else:
+                    heapq.heappop(best)
+                continue
             sums, other = near[a], near[b]
-            near[a] = near[b] = None
+            near[a] = near[b] = pairs[a] = pairs[b] = None
             for h, x in other.items():
                 sums[h] = sums.get(h, 0.0) + x
+            del sums[a], sums[b]
             new = len(members)
+            size = len(members[a]) + len(members[b])
+            room = M - mass[a] - mass[b]
             members.append(members[a] + members[b])
             mass.append(mass[a] + mass[b])
             members[a] = members[b] = None
-            links = {}
+            links, group_pairs = {}, []
             for h, x in sums.items():
-                if h == a or h == b:
-                    continue
                 near_h = near[h]
                 near_h.pop(a, None)
                 near_h.pop(b, None)
-                if mass[new] + mass[h] <= M:
+                if mass[h] <= room:
                     links[h] = near_h[new] = x
-                    heapq.heappush(heap, (-x / (len(members[new]) * len(members[h])), h, new))
+                    group_pairs.append((-x / (size * len(members[h])), h, new))
             near.append(links)
+            heapq.heapify(group_pairs)
+            pairs.append(group_pairs)
+            if group_pairs:
+                heapq.heapreplace(best, group_pairs[0])     # al posto della coppia (a, b)
+            else:
+                heapq.heappop(best)
 
         return [(g, w) for g, w in zip(members, mass) if g is not None]
 

@@ -582,8 +582,8 @@ class CFL_Runner:
     def _global_columns(env: CFL_Environment, solver) -> dict:
         ub = _attr(solver.m, "ObjVal") if solver.m is not None else None
         open_ids = []
-        if solver.m is not None and solver.x is not None and (_attr(solver.m, "SolCount") or 0) > 0:
-            open_ids = [fid for fid, var in solver.x.items() if var.X > 0.5]
+        if solver.m is not None and (_attr(solver.m, "SolCount") or 0) > 0:
+            open_ids = solver.open_facilities()
         opening = sum(f.activation_cost for f in env.facilities if f.id in set(open_ids))
         # se il modello è infeasible con le opzioni iniziali, le facility candidate vengono estese e il modello viene costruito
         # e risolto di nuovo: i tentativi infeasible fanno parte della costruzione dell'istanza, quindi il tempo del globale

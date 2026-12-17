@@ -58,7 +58,7 @@ def calibrate_opening_cost_scale(
                         row["time"] = sum(solver.model_times) + sum(solver.resolution_times)
                         if solver.m.SolCount > 0:
                             ub = solver.m.getAttr("ObjVal")
-                            open_ids = {fid for fid, var in solver.x.items() if var.X > 0.5}
+                            open_ids = set(solver.open_facilities())
                             opening = sum(f.activation_cost for f in env.facilities if f.id in open_ids)
                             row.update({"UB": ub, "opening_cost_share": opening / ub if ub else None,
                                         "open_facilities_share": len(open_ids) / len(env.facilities)})

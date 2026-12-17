@@ -7,7 +7,6 @@ from dataclasses import replace
 
 from caps.mcpa.scalability.mcpa_runner import MCPA_Runner, MCPA_Instance_Settings
 from caps.mcpa.scalability.mcpa_stress_test import run_mcpa_stress_test
-from utils import implementation
 from utils.grid_utils import blocks_per_side
 
 
@@ -277,7 +276,6 @@ def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_f
             raise SystemExit(f"{out_dir}: manca un run di riferimento utilizzabile (con il modello completo, senza errori e "
                              f"con il file d'istanza) per {len(missing)} istanze (per esempio {missing[0]}): finire prima "
                              f"la campagna di riferimento")
-    implementation.configure(fast_similarity=True)
     # oltre SCALE_NODEFILE_GB di memoria per i nodi dell'albero Gurobi li scrive su disco (nella cartella corrente)
     # invece di esaurire la RAM: a q = 81 il modello completo usava già 13.5 GB dopo 300 s
     gp.setParam("NodefileStart", SCALE_NODEFILE_GB)
@@ -285,7 +283,6 @@ def run_scale(out_dir: str, settings_list: list[MCPA_Instance_Settings], label_f
         runner.run_all(settings_list, run_global=run_global, label_fn=label_fn)
     finally:
         gp.setParam("NodefileStart", gp.GRB.INFINITY)
-        implementation.configure(fast_similarity=False)
 
 
 # ----- repair per componenti (workflow/specs/repair-components.md, Task 3) -----

@@ -1,5 +1,4 @@
 import math
-from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 
 import networkx as nx
@@ -10,10 +9,11 @@ from gurobipy import GRB
 from caps.cfl.elements.client import Client
 from caps.cfl.elements.facility import Facility
 from caps.cfl.solver.cfl_critical_resources import CFL_Critical_Resources
+from caps.cfl.solver.cfl_models import Assignment_Model
 from caps.general.general_solver import FIXED_WINDOW_MODES, General_Solver
 from caps.general.improvement import EPS_DEMAND, Improvement_Entity, fixed_moves
 from caps.general.neighbourhood import NB_Entity
-from caps.general.block_model import Constraint_Block, Solved_Variable
+from caps.cfl.solver.cfl_windows import CFL_Windows
 
 
 BIG_M = 10**6
@@ -33,15 +33,15 @@ def total_solution_cost(clients, facilities, is_TB_instance: bool = True) -> int
 
 
 
-class CFL_Heuristic_Solver(General_Solver, ABC):
+class CFL_Heuristic_Solver(General_Solver):
     def __init__(
         self,
         G: nx.Graph,
         clients: list[Client],
         facilities: list[Facility],
-        critical_resources: CFL_Critical_Resources,
-        time_limit: int,
-        verbose: bool,
+        critical_resources: CFL_Critical_Resources | None = None,
+        time_limit: int | None = 1800,
+        verbose: bool | None = False,
         scope: set | None = None,
         initial_release: bool = True,
         repair_mode: str = "global",
@@ -73,6 +73,7 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         self.clients = clients
         self.facilities = facilities
         self.fac_by_id = {f.id: f for f in facilities}
+        self._client_by_id = {c.id: c for c in clients}
         self.fixed_cost_before = 0
 
 
@@ -86,88 +87,110 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
             self.fixed_cost_before = total_solution_cost(self.clients, self.facilities)
 
 
-        self.cost: dict[tuple[int, int], float] = {}
-        self.x = None
-        self.y = None
-        self.E = None
-
-        self.repair_clients: list[Client] = []
-        self.repair_demand: dict[int, int] = {}
+        self._model: Assignment_Model | None = None     # ultimo modello costruito (completo, cluster o riparazione)
         self.open_ids: set[int] = set()     # facility aperte nella soluzione del modello, salvate da release_model
 
     def release_model(self) -> None:
         if self.m is not None and self.m.SolCount > 0:
-            self.open_ids = {fid for fid, var in self.x.items() if var.X > 0.5}
+            self.open_ids = set(self.open_facilities())
         super().release_model()
-        self.x = self.y = self.E = None
-        self.cost = {}
+        self._model = None
 
-    def _set_variables(self):
-        E = defaultdict(list)
-        if self.critical_resources and self.improve:
-            # parte fissa prima che il repair aggiunga la domanda rilasciata: ogni repair model parte dalla parte fissa del
-            # momento, quindi alla fine resta quella dell'ultimo, il cui risultato viene assegnato
-            self._fixed_shipments = {c.id: dict(c.shipment_by_facility) for c in self.clients}
-        if self.critical_resources:
-            self.repair_clients = [c for c in self.clients if self.critical_resources.removed_units_by_client.get(c.id, 0) > 0
-                                   and (self.scope is None or c.id in self.scope)]
-            self.repair_demand = {c.id: self.critical_resources.removed_units_by_client[c.id] for c in self.repair_clients}
-            for c in self.repair_clients:
-                for f in c.k_facilities:
-                    if self._is_repair_candidate(c, f.id):
-                        E[f.id].append(c.id)
+    def open_facilities(self) -> list[int]:
+        """Id crescenti delle facility aperte nella soluzione di self.m (che deve averne una)."""
+        return self._model.open_facilities()
+
+
+    # ------------------------------------------------------------------ modelli (caps/cfl/solver/cfl_models.py)
+
+    def _build_model(self) -> None:
+        """Modello completo e dei cluster (senza risorse critiche, capacità piene) o modello di riparazione."""
+        repair = bool(self.critical_resources)
+        if repair:
+            if self.improve:
+                # parte fissa prima che il repair aggiunga la domanda rilasciata: ogni repair model parte dalla parte fissa
+                # del momento, quindi alla fine resta quella dell'ultimo, il cui risultato viene assegnato
+                self._fixed_shipments = {c.id: dict(c.shipment_by_facility) for c in self.clients}
+            clients, demand = self._released_clients()
+            capacity = self.critical_resources.left_caps
         else:
-            fac_ids = {f.id for f in self.facilities}
-            for c in self.clients:
-                for f in c.k_facilities:
-                    if f.id in fac_ids:
-                        E[f.id].append(c.id)
-        self.E = dict(E)
+            clients, demand = self.clients, [c.demand for c in self.clients]
+            capacity = {f.id: f.capacity for f in self.facilities}
+        model = self._model = Assignment_Model(clients, demand, capacity, self.SINGLE_SOURCE, only_usable=repair)
 
-        fac_ids = sorted(self.E.keys())
-        self.x = self.m.addVars(fac_ids, vtype=GRB.BINARY)
+        # nel repair le facility già aperte non si pagano; costi per unità di domanda per tutte le istanze (letteratura:
+        # convertiti alla lettura, L3 di workflow/specs/literature-instances.md)
+        facilities = [self.fac_by_id[fid] for fid in model.fids]
+        opening = [0 if repair and f.is_open else f.activation_cost for f in facilities]
+        unit_costs = np.array([self._unit_cost(c, fid) for fid, c in model.pairs], dtype=float)
+        shipping = unit_costs * model.demand_of_y if self.SINGLE_SOURCE else unit_costs
+        model.add_variables(self.m, np.concatenate([np.array(opening, dtype=float), shipping]))
+        if repair:
+            model.add_open(self.m, self._is_open)
+        model.add_assignment(self.m)
+        model.add_capacity(self.m, np.array([capacity[fid] for fid in model.rows], dtype=float))
+        model.add_links(self.m)
 
-    def _set_block_model(self) -> None:
-        # SS-CFL e MS-CFL: facility (id crescente), poi coppie (facility, cliente) nell'ordine di E
-        fac_ids = {f.id for f in self.facilities}
-        E = defaultdict(list)
-        for c in self.clients:
-            for f in c.k_facilities:
-                if f.id in fac_ids:
-                    E[f.id].append(c)
-        fids = sorted(E)
-        column_of_x = {fid: i for i, fid in enumerate(fids)}
-        pairs = [(fid, c) for fid, clients in E.items() for c in clients]
-        column_of_y = {(fid, c.id): len(fids) + i for i, (fid, c) in enumerate(pairs)}
+    def _build_elastic_model(self, m):
+        """
+        Modello elastico del CFL (workflow/specs/repair-elastic.md, E8): come il repair model, ma una facility resta candidata
+        se basta la sua capacità piena (non la residua), e i vincoli forti usano la capacità piena, fino alla quale può salire
+        la capacità effettiva con τ. Capacità: carico riassegnato ≤ ρ_f x_f + τ_f, con τ_f ≤ λ_f^fix = capacità − capacità
+        residua; le facility chiuse nella parte fissa (R^0) hanno λ^fix = 0, quindi niente τ e si possono usare solo aprendole.
+        """
+        clients, demand = self._released_clients()
+        full = {f.id: f.capacity for f in self.facilities}
+        model = Assignment_Model(clients, demand, full, self.SINGLE_SOURCE, only_usable=True)
+        rho = np.array([self.critical_resources.left_caps[fid] for fid in model.rows], dtype=float)
+        fixed_load = np.array([full[fid] for fid in model.rows], dtype=float) - rho
+        with_tau = np.flatnonzero(fixed_load > 1e-9)
 
-        block = Constraint_Block()
-        for c in self.clients:
-            cols = [column_of_y[f.id, c.id] for f in c.k_facilities if (f.id, c.id) in column_of_y]
-            block.add(cols, [1.0] * len(cols), "=", 1 if self.SINGLE_SOURCE else c.demand)
-        for fid, clients in E.items():
-            block.add([column_of_y[fid, c.id] for c in clients] + [column_of_x[fid]],
-                      [c.demand if self.SINGLE_SOURCE else 1.0 for c in clients] + [-self.fac_by_id[fid].capacity], "<", 0.0)
-        for (fid, c), y in zip(pairs, column_of_y.values()):
-            link = 1.0 if self.SINGLE_SOURCE else min(c.demand, self.fac_by_id[fid].capacity)
-            block.add((y, column_of_x[fid]), (1.0, -link), "<", 0.0)
+        model.add_variables(m, np.repeat([0.0, 1.0], [model.n_x + model.n_y, len(with_tau)]), tau_ub=fixed_load[with_tau])
+        model.add_open(m, self._is_open)
+        model.add_assignment(m)
+        model.add_links(m)
+        model.add_capacity(m, rho, with_tau)
+        return lambda: zip(model.rows, (model.loads() - rho).tolist())
 
-        n, n_x = len(fids) + len(pairs), len(fids)
-        obj = [self.fac_by_id[fid].activation_cost for fid in fids]
-        obj += [self._unit_cost(c, fid) * (c.demand if self.SINGLE_SOURCE else 1) for fid, c in pairs]
-        ub = np.ones(n)
-        if not self.SINGLE_SOURCE:
-            ub[n_x:] = GRB.INFINITY
-        vtype = np.array([GRB.BINARY] * n_x + [GRB.BINARY if self.SINGLE_SOURCE else GRB.CONTINUOUS] * len(pairs))
-        variables = self.m.addMVar(n, lb=0, ub=ub, obj=np.array(obj, dtype=float), vtype=vtype)
-        block.add_to(self.m, variables)
-        self._block_solution = (variables, fids, list(column_of_y))
+    def _is_open(self, fid: int) -> bool:
+        return self.fac_by_id[fid].is_open
 
-    def _read_block_solution(self) -> None:
-        variables, fids, pairs = self._block_solution
-        values = [Solved_Variable(v) for v in variables.X.tolist()]
-        self.x = dict(zip(fids, values))
-        self.y = dict(zip(pairs, values[len(fids):]))
-        self._block_solution = None
+    def _released_clients(self) -> tuple[list[Client], list]:
+        """Clienti con domanda rilasciata (solo quelli della componente, se c'è) e quanta."""
+        removed = self.critical_resources.removed_units_by_client
+        clients = [c for c in self.clients if removed.get(c.id, 0) > 0 and (self.scope is None or c.id in self.scope)]
+        return clients, [removed[c.id] for c in clients]
+
+    def _assign_solutions(self):
+        if self.m.SolCount <= 0:
+            return
+        model = self._model
+        # nel repair le spedizioni si aggiungono a quelle della parte fissa e nessuna facility si chiude
+        additive = bool(self.critical_resources)
+        opened = set(model.open_facilities())
+        for fid in model.fids:
+            if fid in opened:
+                self.fac_by_id[fid].is_open = True
+            elif not additive:
+                self.fac_by_id[fid].is_open = False
+
+        for (fid, c), y, demand in zip(model.pairs, model.y_values().tolist(), model.demand_of_y.tolist()):
+            if self.SINGLE_SOURCE:
+                if y <= 0.5:
+                    continue
+                q = int(demand)
+            else:
+                if y <= 1e-6:   # zeri numerici del solver: non sono spedizioni
+                    continue
+                q = y
+            f = self.fac_by_id[fid]
+            if additive:
+                f.shipment_by_client[c.id] = f.shipment_by_client.get(c.id, 0) + q
+                c.shipment_by_facility[fid] = c.shipment_by_facility.get(fid, 0) + q
+            else:
+                f.shipment_by_client[c.id] = q
+                c.shipment_by_facility[fid] = q
+
 
     def _close_empty_facilities(self):
         # dopo un rilascio, una facility aperta senza più clienti nella parte fissa viene spenta: se la repair la riusa ne
@@ -179,34 +202,6 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
     def _deactivate_unused(self):
         # repair senza obiettivo (I11): le facility aperte dal repair e rimaste senza spedizioni si chiudono
         self._close_empty_facilities()
-
-    def _is_repair_candidate(self, client: Client, fid: int) -> bool:
-        # facility utilizzabile nella repair: basta capacità residua positiva (domanda divisibile); il single source lo ridefinisce
-        return self.critical_resources.left_caps.get(fid, 0) > 0
-
-    def _set_objective(self):
-        self._precompute_costs()
-
-        if self.critical_resources:
-            open_cost = gp.quicksum(self.x[fid] * self.fac_by_id[fid].activation_cost for fid in self.x.keys() if not self.fac_by_id[fid].is_open)
-        else:
-            open_cost = gp.quicksum(self.x[fid] * self.fac_by_id[fid].activation_cost for fid in self.x.keys())
-
-        ship_cost = self._compute_shipping_cost()
-        self.m.setObjective(open_cost + ship_cost, GRB.MINIMIZE)
-
-    def _precompute_costs(self):
-        self.cost = {}
-        pairs = set(self.y.keys())
-        active_clients = self.repair_clients if self.critical_resources else self.clients
-
-        for c in active_clients:
-            for f in c.k_facilities:
-                key = (f.id, c.id)
-                if key in pairs:
-                    d = c.distances_to_facilities.get(f.id, BIG_M)
-                    self.cost[key] = BIG_M if d == math.inf else d
-
 
     def _handle_infeasibility(self):
         if self.critical_resources and self.repair_mode == "elastic":   # workflow/specs/repair-elastic.md
@@ -243,29 +238,6 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         self._close_empty_facilities()
         self.fixed_cost_before = total_solution_cost(self.clients, self.facilities)
 
-    def _elastic_clients(self):
-        """Clienti rilasciati e domanda rilasciata, come nel repair model."""
-        cr = self.critical_resources
-        clients = [c for c in self.clients if cr.removed_units_by_client.get(c.id, 0) > 0
-                   and (self.scope is None or c.id in self.scope)]
-        return clients, {c.id: cr.removed_units_by_client[c.id] for c in clients}
-
-    def _elastic_capacity(self, m, x, fid, load, loads, taus):
-        """
-        Vincolo di capacità elastico della facility fid (E8): carico riassegnato ≤ ρ_f x_f + τ_f, con τ_f ≤ λ_f^fix =
-        capacità − capacità residua; le facility chiuse nella parte fissa (R^0) hanno λ^fix = 0, quindi niente τ e si
-        possono usare solo aprendole.
-        """
-        rho = self.critical_resources.left_caps[fid]
-        fixed_load = self.fac_by_id[fid].capacity - rho
-        if fixed_load > 1e-9:
-            tau = m.addVar(lb=0, ub=fixed_load)
-            m.addConstr(load <= rho * x[fid] + tau)
-            taus.append(tau)
-        else:
-            m.addConstr(load <= rho * x[fid])
-        loads[fid] = (load, rho)
-
     # ------------------------------------------------------------------ passo di miglioramento
 
     # True nel single source: ogni cliente servito per intero da una sola facility (variabili binarie nel modello finale)
@@ -273,7 +245,7 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
     @staticmethod
     def _unit_cost(client: Client, fid: int) -> float:
-        # costo per unità di domanda, come nei modelli (_precompute_costs)
+        # costo per unità di domanda, come nei modelli
         d = client.distances_to_facilities.get(fid, BIG_M)
         return BIG_M if d == math.inf else d
 
@@ -321,7 +293,6 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         partenza: quella attuale (I1). Ritorna il costo della parte ferma.
         """
         by_key = {e.key: e for e in entities}
-        client_by_id = {c.id: c for c in self.clients}
         in_zone = set(zone.entities)
 
         frozen = defaultdict(float)     # carico della parte ferma λ^F
@@ -351,7 +322,7 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         current = {}        # id cliente -> {fid: quantità} della soluzione attuale, senza la domanda bloccata
         amount = {}         # id cliente -> domanda da assegnare b_e - x̄^B_e
         for cid in zone.entities:
-            c = client_by_id[cid]
+            c = self._client_by_id[cid]
             now = dict(c.shipment_by_facility)
             blocked = zone.blocked.get(cid)
             if blocked is not None:
@@ -425,14 +396,11 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         domanda (fixed_moves, come I8 nel CPA). Prima si calcolano tutti i cambi, poi si applicano: un errore nei
         controlli lascia intatta la soluzione di partenza.
         """
-        if self._win_solution is not None:
-            self._read_window_solution()
-        variables, z = self._improve_vars
+        variables, z = self._improve_vars       # finestre fisse: solo i clienti che cambiano (_window_state)
         by_key = self._win_entities or {e.key: e for e in entities}
-        client_by_id = self._win_clients or {c.id: c for c in self.clients}
         moved = down = 0.0
         new_by_client = {}
-        for cid in zone.entities:
+        for cid in variables:
             e = by_key[cid]
             new = {}
             for fid, var, k in variables[cid]:
@@ -449,7 +417,7 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
             new_by_client[cid] = new
 
         for cid, new in new_by_client.items():
-            c = client_by_id[cid]
+            c = self._client_by_id[cid]
             for fid in c.shipment_by_facility:
                 self.fac_by_id[fid].shipment_by_client.pop(cid, None)
             c.shipment_by_facility.clear()
@@ -477,36 +445,27 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
     _imp_outside = None     # (carico per facility, clienti della zona) della parte fuori dalla zona, fissata all'inizio
 
-    # finestre fisse
-    _imp_load = None        # carico di ogni facility nella soluzione attuale (_start_window_load)
-    _win_clients = None     # id -> cliente
-    _win_entities = None    # id -> entità del passo
-    _win_solution = None    # ultimo modello costruito da _set_window_model, per _read_window_solution
+    _windows: CFL_Windows | None = None     # finestre fisse (caps/cfl/solver/cfl_windows.py)
+    _win_entities = None                    # finestre fisse: id -> entità del passo
 
     def _prepare_windows(self, entities, zone) -> None:
-        self._win_clients = {c.id: c for c in self.clients}
+        self._windows = CFL_Windows(self.clients, self.facilities, entities, zone, self.SINGLE_SOURCE)
         self._win_entities = {e.key: e for e in entities}
 
     def _start_window_load(self) -> None:
-        self._imp_load = defaultdict(float)
-        for c in self.clients:
-            for fid, q in c.shipment_by_facility.items():
-                self._imp_load[fid] += q
+        self._windows.start_load()
+
+    def _set_window_model(self, m, zone, current_cost) -> float:
+        return current_cost - self._windows.build_model(m, zone.entities)
 
     def _update_window_load(self, state) -> None:
-        for cid, old in state[0].items():
-            new = self._win_clients[cid].shipment_by_facility
-            if new != old:
-                for fid, q in old.items():
-                    self._imp_load[fid] -= q
-                for fid, q in new.items():
-                    self._imp_load[fid] += q
+        self._windows.update(state[0])
 
     def _window_cost_change(self, state) -> float:
         shipments, is_open = state
         change = 0
         for cid, old in shipments.items():
-            c = self._win_clients[cid]
+            c = self._client_by_id[cid]
             if c.shipment_by_facility != old:
                 change += (sum(self._unit_cost(c, fid) * q for fid, q in c.shipment_by_facility.items())
                            - sum(self._unit_cost(c, fid) * q for fid, q in old.items()))
@@ -515,97 +474,6 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
             if f.is_open != was_open:
                 change += f.activation_cost if f.is_open else -f.activation_cost
         return change
-
-    def _set_window_model(self, m, zone, current_cost) -> float:
-        # carico fermo = carico di tutta la soluzione meno le spedizioni della finestra, più la loro domanda bloccata
-        clients = [self._win_clients[cid] for cid in zone.entities]
-        # (solo le facility utilizzabili dai clienti della finestra)
-        frozen = {fid: self._imp_load.get(fid, 0.0) for cid in zone.entities for fid in zone.usable[cid]}
-        for c in clients:
-            for fid, q in c.shipment_by_facility.items():
-                if fid in frozen:
-                    frozen[fid] -= q
-        for cid in zone.entities:
-            if cid in zone.blocked:
-                o, q = zone.blocked[cid]
-                if o in frozen:
-                    frozen[o] += q
-        rho = {}                        # capacità libera delle facility della finestra
-
-        # variabili di ogni cliente: facility, quantità attuale e domanda da assegnare
-        var_fid, now_of, amounts, bounds = [], [], [], [0]
-        start_obj = 0
-        for c in clients:
-            now = dict(c.shipment_by_facility)
-            blocked = zone.blocked.get(c.id)
-            if blocked is not None:
-                now[blocked[0]] -= blocked[1]
-            now = {fid: q for fid, q in now.items() if q > EPS_DEMAND}
-            amount = c.demand - (blocked[1] if blocked is not None else 0)
-            if abs(sum(now.values()) - amount) > 1e-4 * max(1.0, amount):       # tolleranza di _set_improvement_model
-                raise ValueError(f"passo di miglioramento: il cliente {c.id} non ha tutta la domanda assegnata")
-            for fid in zone.usable[c.id]:
-                if fid not in rho:
-                    rho[fid] = self.fac_by_id[fid].capacity - frozen.get(fid, 0.0)
-                if fid not in now and ((rho[fid] < amount - EPS_DEMAND) if self.SINGLE_SOURCE else (rho[fid] <= EPS_DEMAND)):
-                    continue            # non c'è posto: l'opzione non si può usare
-                var_fid.append(fid)
-            if set(now) - set(var_fid[bounds[-1]:]):
-                raise ValueError(f"passo di miglioramento: la soluzione attuale del cliente {c.id} non è tra le opzioni "
-                                 f"del modello")
-            bounds.append(len(var_fid))
-            now_of.append(now)
-            amounts.append(amount)
-            options = self._win_entities[c.id].options
-            start_obj += sum(options[fid] * q for fid, q in now.items())
-
-        n = len(var_fid)
-        fids = sorted(set(var_fid))
-        column_of_z = {fid: n + i for i, fid in enumerate(fids)}
-        lb, ub, obj, start = [0.0] * n, [], [], []
-        block = Constraint_Block()
-        cols_of, coefs_of = defaultdict(list), defaultdict(list)                # facility -> variabili che la usano
-        for i, cid in enumerate(zone.entities):
-            cols, fs, amount, now = range(bounds[i], bounds[i + 1]), var_fid[bounds[i]:bounds[i + 1]], amounts[i], now_of[i]
-            options = self._win_entities[cid].options
-            k = amount if self.SINGLE_SOURCE else 1.0                           # quantità per unità della variabile
-            block.add(cols, [1.0] * len(cols), "=", 1 if self.SINGLE_SOURCE else amount)
-            for c_th, cum in zone.thresholds.get(cid, []):                      # la domanda fissa non paga di più
-                cheap = [j for j, fid in zip(cols, fs) if options[fid] <= c_th]
-                block.add(cheap, [k] * len(cheap), ">", cum)
-            for j, fid in zip(cols, fs):
-                link = 1.0 if self.SINGLE_SOURCE else min(amount, max(rho[fid], 0.0))
-                block.add((j, column_of_z[fid]), (1.0, -link), "<", 0.0)
-                cols_of[fid].append(j)
-                coefs_of[fid].append(k)
-                ub.append(1.0 if self.SINGLE_SOURCE else amount)
-                obj.append(options[fid] * k)
-                start.append((1 if fid in now else 0) if self.SINGLE_SOURCE else now.get(fid, 0.0))
-        for fid in fids:
-            block.add(cols_of[fid] + [column_of_z[fid]], coefs_of[fid] + [-rho[fid]], "<", 0.0)
-            facility = self.fac_by_id[fid]
-            paid = frozen.get(fid, 0.0) <= EPS_DEMAND       # senza carico fermo: l'apertura è nell'obiettivo
-            lb.append(0.0 if paid else 1.0)
-            ub.append(1.0)
-            obj.append(facility.activation_cost if paid else 0.0)
-            start.append(1 if facility.is_open else 0)
-            if paid and facility.is_open:
-                start_obj += facility.activation_cost
-
-        vtype = np.array([GRB.BINARY if self.SINGLE_SOURCE else GRB.CONTINUOUS] * n + [GRB.BINARY] * len(fids))
-        x = m.addMVar(n + len(fids), lb=np.array(lb), ub=np.array(ub, dtype=float), obj=np.array(obj, dtype=float), vtype=vtype)
-        x.Start = np.array(start, dtype=float)
-        block.add_to(m, x)
-        self._win_solution = (x, list(zone.entities), var_fid, bounds, amounts, fids)
-        return current_cost - start_obj
-
-    def _read_window_solution(self) -> None:
-        """Soluzione del modello della finestra in _improve_vars, come la lascia _set_improvement_model."""
-        x, keys, var_fid, bounds, amounts, fids = self._win_solution
-        values = [Solved_Variable(v) for v in x.X.tolist()]
-        variables = {cid: [(var_fid[j], values[j], amounts[i] if self.SINGLE_SOURCE else 1.0)
-                           for j in range(bounds[i], bounds[i + 1])] for i, cid in enumerate(keys)}
-        self._improve_vars = (variables, dict(zip(fids, values[len(var_fid):])))
 
     def _entity_costs(self) -> dict:
         # costo di spedizione di ogni cliente, senza aperture
@@ -629,18 +497,20 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         return {f.id: f.is_open for f in self.facilities}
 
     def _window_state(self, entities, zone):
-        # spedizioni dei clienti della finestra e stato delle facility, per tornare indietro (N9.3)
-        # (finestre fisse: solo le facility del modello, le altre non cambiano)
-        client_by_id = self._win_clients or {c.id: c for c in self.clients}
-        facilities = self.facilities if self._win_solution is None else [self.fac_by_id[fid] for fid in self._win_solution[-1]]
-        return ({cid: dict(client_by_id[cid].shipment_by_facility) for cid in zone.entities},
+        # spedizioni dei clienti e stato delle facility, per tornare indietro (N9.3); finestre fisse: solo i clienti che
+        # cambiano nella soluzione del modello e le facility del modello
+        if self._windows is None:
+            clients, facilities = zone.entities, self.facilities
+        else:
+            self._improve_vars = self._windows.solution()
+            clients, facilities = self._improve_vars[0], self._windows.facilities_in_model()
+        return ({cid: dict(self._client_by_id[cid].shipment_by_facility) for cid in clients},
                 {f.id: f.is_open for f in facilities})
 
     def _window_restore(self, state) -> None:
         shipments, is_open = state
-        client_by_id = self._win_clients or {c.id: c for c in self.clients}
         for cid, old in shipments.items():
-            c = client_by_id[cid]
+            c = self._client_by_id[cid]
             for fid in c.shipment_by_facility:
                 self.fac_by_id[fid].shipment_by_client.pop(cid, None)
             c.shipment_by_facility.clear()
@@ -654,11 +524,10 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         # domanda fissa spostata e scesa rispetto alla soluzione del repair (fixed_moves, come _assign_improvement) e
         # facility chiuse e aperte rispetto all'inizio del passo
         by_key = {e.key: e for e in entities}
-        client_by_id = {c.id: c for c in self.clients}
         moved = down = 0.0
         for cid in zone.entities:
             e = by_key[cid]
-            new = {fid: q for fid, q in client_by_id[cid].shipment_by_facility.items() if q > EPS_DEMAND}
+            new = {fid: q for fid, q in self._client_by_id[cid].shipment_by_facility.items() if q > EPS_DEMAND}
             blocked = zone.blocked.get(cid)
             if blocked is not None:
                 new[blocked[0]] -= blocked[1]
@@ -708,10 +577,9 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
         (una facility con spedizioni resta aperta). Unità mosse = domanda che lascia una facility; scese = parte che va
         su una facility più vicina (abbinando le uscite più care con gli arrivi meno cari).
         """
-        client_by_id = {c.id: c for c in self.clients}
         changes = Counter()
         for cid, new in assignment.items():
-            c = client_by_id[cid]
+            c = self._client_by_id[cid]
             old = dict(c.shipment_by_facility)
             out = sorted(((self._unit_cost(c, fid), q - new.get(fid, 0)) for fid, q in old.items()
                           if q - new.get(fid, 0) > EPS_DEMAND), key=lambda t: -t[0])
@@ -743,16 +611,3 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
                 changes["opened"] += 1
             f.is_open = on
         return changes
-
-
-    @abstractmethod
-    def _set_constraints(self):
-        raise NotImplementedError
-
-    @abstractmethod
-    def _assign_solutions(self):
-        raise NotImplementedError
-
-    @abstractmethod
-    def _compute_shipping_cost(self):
-        raise NotImplementedError

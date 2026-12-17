@@ -12,18 +12,6 @@ import multiprocessing as mp
 import statistics
 import time
 
-from caps.cfl.elements.cfl_environment import CFL_Environment
-from caps.cfl.elements.cfl_parallel import init_cfl, find_facilities_for_clients
-
-
-def _sequential_candidates(self):
-    # stessa ricerca di CFL_Environment._start_parallel, ma nel processo corrente: qui il parallelismo è tra le istanze
-    # (avviare un pool per ogni istanza costava circa un minuto a istanza)
-    init_cfl(self.G, self.k, self.facilities)
-    self.elements = sorted(find_facilities_for_clients(self.elements), key=lambda c: c.id)
-
-
-CFL_Environment._start_parallel = _sequential_candidates   # a livello di modulo: vale anche nei processi figli
 
 
 def _measure(settings) -> dict:
