@@ -1,7 +1,10 @@
 from collections import Counter, defaultdict
+from typing import NamedTuple
+
 import gurobipy as gp
 from gurobipy import GRB
 import networkx as nx
+import numpy as np
 
 from caps.mcpa.elements.agent import Agent
 from caps.mcpa.elements.pair import OD_Pair
@@ -9,7 +12,21 @@ from caps.mcpa.elements.path import Path
 from caps.general.general_solver import FIXED_WINDOW_MODES, General_Solver
 from caps.general.improvement import Improvement_Entity
 from caps.general.neighbourhood import NB_Entity
+from caps.general.block_model import Solved_Variable, add_rows
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
+
+
+class Window_Options(NamedTuple):
+    """Opzioni di una coppia OD nel modello di una finestra fissa: dati che non cambiano durante il passo."""
+    usable: list                # cammini utilizzabili
+    position: dict              # cammino -> posizione in usable
+    delays: np.ndarray          # ritardo di ogni cammino
+    resources: np.ndarray       # risorse di un cammino dopo l'altro (_path_resources)
+    lengths: np.ndarray         # numero di risorse di ogni cammino
+    row_cols: np.ndarray        # vincoli della coppia (agenti da assegnare, poi soglie): posizioni in usable, per righe
+    row_lengths: np.ndarray
+    senses: list
+    rhs: list
 
 
 class MCPA_Heuristic_Solver(General_Solver):
@@ -177,6 +194,24 @@ class MCPA_Heuristic_Solver(General_Solver):
 
 
 
+    def _set_block_model(self) -> None:
+        self.P = {(od_pair, j): p for od_pair in self.od_pairs for j, p in enumerate(od_pair.all_paths)}
+        rows = {}                                   # (t, v) -> riga, in ordine di prima apparizione come in _set_constraints
+        entries = np.array([rows.setdefault(r, len(rows)) for p in self.P.values() for r in enumerate(p.visits)])
+        columns = np.repeat(np.arange(len(self.P)), [len(p.visits) for p in self.P.values()])
+        n_paths = [len(od_pair.all_paths) for od_pair in self.od_pairs]
+        delays = [len(p.visits) - self.SP[od_pair.src, od_pair.dst] for (od_pair, _), p in self.P.items()]
+
+        self.x = self.m.addMVar(len(self.P), lb=0, obj=np.array(delays, dtype=float), vtype=GRB.INTEGER)
+        add_rows(self.m, self.x, np.concatenate([np.arange(len(self.P)), columns[np.argsort(entries, kind="stable")]]),
+                 np.concatenate([n_paths, np.bincount(entries, minlength=len(rows))]),
+                 ["="] * len(n_paths) + ["<"] * len(rows),
+                 [len(od_pair.agents) for od_pair in self.od_pairs] + [self.G.nodes[v]["capacity"] for _, v in rows])
+
+    def _read_block_solution(self) -> None:
+        self.x = {(od_pair.id, j): Solved_Variable(v) for (od_pair, j), v in zip(self.P, self.x.X.tolist())}
+
+
     def _assign_solutions(self):
         if self.status == "OPTIMAL" and self.m.SolCount > 0:
             not_assigned_agents = {od_pair.id: [a for a in od_pair.agents] for od_pair in self.od_pairs} if not self.critical_resources else {od_pair.id: [a for a in od_pair.agents if a in self.critical_resources.released_units] for od_pair in self._repair_od_pairs()}
@@ -235,14 +270,7 @@ class MCPA_Heuristic_Solver(General_Solver):
         frozen_cost = 0
         outside_load = {}
         ods = sorted(self.od_pairs, key=lambda od: od.id)
-        free_load = Counter()                       # finestre fisse: carico degli agenti liberi della finestra
-        by_window = zone.window and self._imp_load is not None
-        if by_window:
-            # finestre fisse: carico fermo = carico di tutta la soluzione meno quello degli agenti liberi della finestra
-            outside_load = self._imp_load
-            frozen_cost = self._current_cost()
-            ods = [self._imp_od_by_id[key] for key in zone.entities]
-        elif zone.window and self._imp_outside is not None:
+        if zone.window and self._imp_outside is not None:
             # passo a finestre: il carico delle coppie fuori dalla zona è fisso per tutto il passo e si calcola una volta
             # (_improvement_snapshot); qui si scorrono solo le coppie della zona (revisione del code-reviewer del
             # 12/12/2026)
@@ -260,8 +288,6 @@ class MCPA_Heuristic_Solver(General_Solver):
                 else:
                     is_blocked = a not in released and blocked is not None and visits == blocked[0]
                 frozen = od.id not in in_zone or is_blocked
-                if frozen and by_window:
-                    continue                        # già nel carico e nel costo di tutta la soluzione
                 if frozen:
                     if a in released and not zone.window:
                         raise RuntimeError(f"agente rilasciato {a.id} fuori dalla zona del passo di miglioramento")
@@ -270,14 +296,10 @@ class MCPA_Heuristic_Solver(General_Solver):
                         frozen_load[v, t] += 1
                 else:
                     model_agents.append(a)
-                    if by_window:
-                        frozen_cost -= a.delay
-                        for t, v in enumerate(visits):
-                            free_load[v, t] += 1
             if od.id in in_zone:
                 self._imp_agents[od.id] = model_agents
 
-        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0) - outside_load.get(r, 0) + free_load.get(r, 0)
+        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0) - outside_load.get(r, 0)
         self._imp_vars = {}                         # id coppia OD -> [(cammino, ritardo, variabile)]
         users = defaultdict(list)                   # (nodo, tempo) -> variabili che lo usano
         for key in zone.entities:
@@ -316,6 +338,8 @@ class MCPA_Heuristic_Solver(General_Solver):
         non basta a rispettarla, gli agenti fissi si riassegnano tutti, dal ritardo del repair più basso ai posti più
         economici (le soglie garantiscono che basta).
         """
+        if self._win_solution is not None:
+            self._read_window_solution(zone)
         released = self.critical_resources.released_units
         ref = self._imp_ref_delay
         limit = (lambda a: a.delay) if ref is None else (lambda a: ref[a.id])
@@ -385,18 +409,126 @@ class MCPA_Heuristic_Solver(General_Solver):
     def _entity_weight(self, entity) -> float:
         return sum(entity.fixed.values()) + entity.released
 
-    _imp_load = None        # finestre fisse: carico di tutta la soluzione attuale (_start_window_load)
-    _imp_od_by_id = None
+    # Finestre fisse: ogni risorsa (nodo v, tempo t) ha un numero intero, posizione di v * _win_horizon + t, crescente con
+    # (v, t) come l'ordine dei vincoli di _set_improvement_model; un cammino è il vettore dei numeri delle sue risorse.
+    _imp_load = None        # carico di ogni risorsa nella soluzione attuale (_start_window_load)
+    _win_agents = None      # id coppia OD -> agenti ordinati per id
+    _win_options = None     # id coppia OD -> Window_Options
+    _win_now = None         # id coppia OD -> agenti liberi (non bloccati) su ogni cammino utilizzabile, soluzione attuale
+    _win_solution = None    # ultimo modello costruito da _set_window_model, per _read_window_solution
+
+    def _prepare_windows(self, entities, zone) -> None:
+        nodes = sorted(self.G.nodes)
+        self._win_node = {v: i for i, v in enumerate(nodes)}
+        self._win_capacity = np.array([self.G.nodes[v]["capacity"] for v in nodes])
+        self._win_agents = {od.id: sorted(od.agents, key=lambda a: a.id) for od in self.od_pairs}
+        self._win_horizon = max(max(len(a.path.visits) for a in self.A),
+                                max(len(o) for k in zone.entities for o in zone.usable[k]))
+        self._win_paths = {}
+        by_key = {e.key: e for e in entities}
+        self._win_options = {}
+        self._imp_agents = {}
+        for key in zone.entities:
+            usable = zone.usable[key]
+            paths = [self._path_resources(o) for o in usable]
+            delays = np.array([by_key[key].options[o] for o in usable])
+            self._imp_agents[key] = [a for a in self._win_agents[key] if a.id not in self._imp_blocked_ids]
+            thresholds = zone.thresholds[key]
+            rows = [np.arange(len(usable))] + [np.flatnonzero(delays <= c) for c, _ in thresholds]
+            self._win_options[key] = Window_Options(
+                usable, {o: i for i, o in enumerate(usable)}, delays, np.concatenate(paths),
+                np.array([len(p) for p in paths]), np.concatenate(rows), np.array([len(r) for r in rows]),
+                ["="] + [">"] * len(thresholds), [len(self._imp_agents[key])] + [need for _, need in thresholds])
+
+    def _path_resources(self, visits: tuple) -> np.ndarray:
+        resources = self._win_paths.get(visits)
+        if resources is None:
+            resources = self._win_paths[visits] = np.array(
+                [self._win_node[v] * self._win_horizon + t for t, v in enumerate(visits)], dtype=np.int64)
+        return resources
 
     def _start_window_load(self) -> None:
-        self._imp_od_by_id = {od.id: od for od in self.od_pairs}
-        self._imp_load = Counter((v, t) for a in self.A for t, v in enumerate(a.path.visits))
+        self._imp_load = np.zeros(len(self._win_node) * self._win_horizon, dtype=np.int32)
+        for a in self.A:
+            self._imp_load[self._path_resources(tuple(a.path.visits))] += 1
+        self._win_now = {key: self._agents_per_option(key) for key in self._win_options}
 
-    def _shift_window_load(self, zone, sign: int) -> None:
-        for key in zone.entities:
-            for a in self._imp_od_by_id[key].agents:
-                for t, v in enumerate(a.path.visits):
-                    self._imp_load[v, t] += sign
+    def _agents_per_option(self, key) -> np.ndarray:
+        position = self._win_options[key].position
+        now = np.zeros(len(position), dtype=np.int64)
+        for a in self._imp_agents[key]:
+            i = position.get(tuple(a.path.visits))
+            if i is None:
+                raise RuntimeError(f"coppia OD {key}: cammini attuali fuori dalle opzioni utilizzabili")
+            now[i] += 1
+        return now
+
+    def _update_window_load(self, state) -> None:
+        for a, path, _ in state:
+            if a.path is not path:
+                self._imp_load[self._path_resources(tuple(path.visits))] -= 1
+                self._imp_load[self._path_resources(tuple(a.path.visits))] += 1
+        for key in self._imp_vars:                  # solo le coppie cambiate (_read_window_solution)
+            self._win_now[key] = self._agents_per_option(key)
+
+    def _window_cost_change(self, state) -> float:
+        return sum(a.delay - delay for a, _, delay in state)
+
+    def _set_window_model(self, m, zone, current_cost) -> float:
+        options = [self._win_options[key] for key in zone.entities]
+        current = np.concatenate([self._win_now[key] for key in zone.entities])
+        delays = np.concatenate([o.delays for o in options])
+        lengths = np.concatenate([o.lengths for o in options])
+        first_option = np.concatenate([[0], np.cumsum([len(o.usable) for o in options])])
+
+        # risorse dei cammini della finestra, ordinate: un gruppo per risorsa, da starts[i] a ends[i]
+        resources = np.concatenate([o.resources for o in options])
+        order = np.argsort(resources, kind="stable")
+        resources = resources[order]
+        option_of = np.repeat(np.arange(len(lengths)), lengths)[order]
+        starts = np.flatnonzero(np.concatenate([[True], resources[1:] != resources[:-1]]))
+        ends = np.append(starts[1:], len(resources))
+        # capacità libera di ogni risorsa: carico fermo = carico della soluzione meno gli agenti liberi della finestra
+        distinct = resources[starts]
+        rho = (self._win_capacity[distinct // self._win_horizon] - self._imp_load[distinct]
+               + np.add.reduceat(current[option_of], starts))
+        # un'opzione senza agenti che passa da una risorsa senza capacità libera è inutilizzabile
+        kept = np.ones(len(lengths), dtype=bool)
+        kept[option_of[np.repeat(rho <= 0, ends - starts)]] = False
+        kept |= current > 0
+        before = np.concatenate([[0], np.cumsum(kept)])     # variabili prima di ogni opzione
+
+        # vincoli delle coppie OD, poi uno per risorsa usata, in ordine crescente
+        row_lengths = np.concatenate([o.row_lengths for o in options])
+        row_cols = np.concatenate([o.row_cols for o in options])
+        row_cols = row_cols + np.repeat(first_option[:-1], [len(o.row_cols) for o in options])
+        in_rows = np.concatenate([[0], np.cumsum(kept[row_cols])])
+        row_ends = np.cumsum(row_lengths)
+        in_resources = np.concatenate([[0], np.cumsum(kept[option_of])])
+        n_users = in_resources[ends] - in_resources[starts]
+        used = n_users > 0
+
+        x = m.addMVar(int(before[-1]), lb=0, obj=delays[kept], vtype=GRB.INTEGER)
+        x.Start = current[kept]
+        add_rows(m, x, np.concatenate([before[row_cols[kept[row_cols]]], before[option_of[kept[option_of]]]]),
+                 np.concatenate([in_rows[row_ends] - in_rows[row_ends - row_lengths], n_users[used]]),
+                 [s for o in options for s in o.senses] + ["<"] * int(used.sum()),
+                 np.concatenate([[b for o in options for b in o.rhs], rho[used]]))
+        self._win_solution = (x, np.flatnonzero(kept), first_option, before[first_option], current[kept])
+        return current_cost - (current @ delays).item()
+
+    def _read_window_solution(self, zone) -> None:
+        """Soluzione del modello della finestra in _imp_vars, solo per le coppie OD che cambiano cammini."""
+        x, kept, first_option, bounds, current = self._win_solution
+        values = x.X
+        changed = np.flatnonzero(np.rint(values) != current)
+        self._imp_vars = {}
+        for i in np.unique(np.searchsorted(bounds, changed, side="right") - 1).tolist():
+            key = zone.entities[i]
+            options = self._win_options[key]
+            local = kept[bounds[i]:bounds[i + 1]] - first_option[i]
+            self._imp_vars[key] = [(options.usable[o], delay, Solved_Variable(v)) for o, delay, v in
+                                   zip(local.tolist(), options.delays[local].tolist(), values[bounds[i]:bounds[i + 1]].tolist())]
 
     def _entity_costs(self) -> dict:
         return {od.id: sum(a.delay for a in od.agents) for od in self.od_pairs}
@@ -432,8 +564,8 @@ class MCPA_Heuristic_Solver(General_Solver):
 
     def _window_state(self, entities, zone):
         # cammini e ritardi degli agenti delle coppie della finestra, per tornare indietro (N9.3)
-        ods = {od.id: od for od in self.od_pairs}
-        return [(a, a.path, a.delay) for key in zone.entities for a in ods[key].agents]
+        agents = self._win_agents or {od.id: od.agents for od in self.od_pairs}
+        return [(a, a.path, a.delay) for key in zone.entities for a in agents[key]]
 
     def _window_restore(self, state) -> None:
         for a, path, delay in state:

@@ -361,6 +361,7 @@ class General_Environment(ABC):
 
         for cluster in self.clusters:
             hs = solver_maker(self, cluster)
+            hs.block_build = True
             hs.solve()
             hs.release_model()
             self.clusters_solvers.append(hs)

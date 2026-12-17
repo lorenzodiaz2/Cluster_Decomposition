@@ -63,6 +63,9 @@ class General_Solver(ABC):
         nb_target_time: float | None = None
     ):
         self.m = None
+        # modello costruito in blocco (caps/general/block_model.py), stesso modello: per ora solo i cluster (_solve_clusters);
+        # il modello completo e il repair lo costruiscono un pezzo alla volta
+        self.block_build = False
         self.obj_val = None     # valore della soluzione, salvato da release_model
         self.status = None
         self.time_limit = time_limit
@@ -173,6 +176,8 @@ class General_Solver(ABC):
             # altro motivo (niente da rilasciare) lo stato resta il suo (revisione del code-reviewer dell'11/12/2026)
             self.status = "TIME_LIMIT"
             self.budget_exhausted = True
+        if self.block_build and self.m.SolCount > 0:
+            self._read_block_solution()
         self._assign_solutions()
         if not self.repair_objective and self.status == "OPTIMAL":
             # I11: senza obiettivo il repair può attivare risorse che restano senza carico (nel CFL aprire una facility non
@@ -329,6 +334,8 @@ class General_Solver(ABC):
         stop = None
         if zone.entities:
             snapshot = self._improvement_snapshot(entities, zone)
+            if fixed:
+                self._prepare_windows(entities, zone)
             plan = Window_Plan(entities, zone, self._option_resources, self._entity_weight)
             t_star = self.nb_target_time
             size = cap = self.nb_max_size if fixed else plan.total_weight
@@ -345,9 +352,10 @@ class General_Solver(ABC):
                     # F4: nuovo giro, danno ricalcolato sulla soluzione attuale
                     now = self._entity_costs()
                     plan.update_order({k: now[k] - self._cluster_costs[k] for k in plan.keys})
-                    # carico di tutta la soluzione: si calcola qui e poi si aggiorna solo per le entità della finestra;
-                    # rifarlo a ogni giro evita che gli arrotondamenti si sommino (MS-CFL)
+                    # carico e costo di tutta la soluzione: si calcolano qui e poi si aggiornano solo con i cambi della
+                    # finestra; rifarli a ogni giro evita che gli arrotondamenti si sommino (MS-CFL)
                     self._start_window_load()
+                    cost = self._current_cost()
                 if whole:
                     window = list(plan.keys)
                 else:
@@ -355,7 +363,8 @@ class General_Solver(ABC):
                 sub = restrict_zone(zone, window)
                 m = gp.Model("improve_window")
                 m.Params.OutputFlag = self.output_flag
-                frozen_cost = self._set_improvement_model(m, entities, sub)
+                frozen_cost = (self._set_window_model(m, sub, cost) if fixed
+                               else self._set_improvement_model(m, entities, sub))
                 left = self.time_limit - (time.perf_counter() - step_start)
                 if left <= 0:
                     stop = "budget"
@@ -374,10 +383,8 @@ class General_Solver(ABC):
                 # come il passo a zona: si assegna se non costa più della soluzione attuale (N9.3: altrimenti resta quella)
                 if m.SolCount > 0 and frozen_cost + m.ObjVal <= cost + tol:
                     state = self._window_state(entities, sub)
-                    if fixed:
-                        self._shift_window_load(sub, -1)
                     self._assign_improvement(m, entities, sub)
-                    new_cost = self._current_cost()
+                    new_cost = cost + self._window_cost_change(state) if fixed else self._current_cost()
                     if new_cost > cost + tol:
                         # costo vero sopra quello del modello (residui numerici di Gurobi, per esempio una facility con
                         # z quasi nullo e spedizioni minime nel MS-CFL): si torna alla soluzione di prima e la finestra
@@ -394,7 +401,7 @@ class General_Solver(ABC):
                         time_to_best = time.perf_counter() - step_start
                     cost = new_cost
                     if fixed:
-                        self._shift_window_load(sub, +1)      # soluzione nuova, o quella di prima se si è tornati indietro
+                        self._update_window_load(state)       # niente da aggiornare se si è tornati indietro
                 if whole and m.Status == GRB.OPTIMAL:
                     stop = "zone_optimal"
                     if math.isfinite(m.ObjBound):
@@ -451,6 +458,18 @@ class General_Solver(ABC):
         """
         raise NotImplementedError
 
+    def _prepare_windows(self, entities, zone) -> None:
+        """Finestre fisse: prima della prima finestra, prepara una volta sola i dati che non cambiano durante il passo."""
+        raise NotImplementedError
+
+    def _set_window_model(self, m, zone, current_cost: float) -> float:
+        """
+        Finestre fisse: lo stesso modello di _set_improvement_model su una finestra (zone), costruito in blocco
+        (caps/general/block_model.py) con i dati di _prepare_windows e il carico _imp_load. current_cost = costo della
+        soluzione attuale. Ritorna il costo della parte ferma.
+        """
+        raise NotImplementedError
+
     def _start_window_load(self) -> None:
         """
         Finestre fisse: calcola in _imp_load il carico di ogni risorsa nella soluzione attuale. Il carico fermo di una
@@ -458,8 +477,12 @@ class General_Solver(ABC):
         """
         raise NotImplementedError
 
-    def _shift_window_load(self, zone, sign: int) -> None:
-        """Finestre fisse: toglie (sign = -1) o aggiunge (+1) a _imp_load il carico attuale delle entità della finestra."""
+    def _update_window_load(self, state) -> None:
+        """Finestre fisse: aggiorna _imp_load con le entità cambiate rispetto a state (_window_state)."""
+        raise NotImplementedError
+
+    def _window_cost_change(self, state) -> float:
+        """Finestre fisse: costo attuale meno costo in state (_window_state), attivazioni comprese."""
         raise NotImplementedError
 
     def _improvement_snapshot(self, entities, zone):
@@ -546,15 +569,26 @@ class General_Solver(ABC):
         self.m = gp.Model("model")
         self.m.Params.OutputFlag = self.output_flag
 
-        self._set_variables()
-        self._set_constraints()
-        self._set_objective()
+        if self.block_build:
+            self._set_block_model()
+        else:
+            self._set_variables()
+            self._set_constraints()
+            self._set_objective()
         if not self.repair_objective:
             # I11: obiettivo nullo. _set_objective resta chiamato perché nel CFL prepara anche i costi delle coppie
             self.m.setObjective(gp.LinExpr(), GRB.MINIMIZE)
 
         self.model_times.append(time.perf_counter() - start)
 
+
+    def _set_block_model(self) -> None:
+        """Lo stesso modello di _set_variables, _set_constraints e _set_objective senza risorse critiche, in blocco."""
+        raise NotImplementedError
+
+    def _read_block_solution(self) -> None:
+        """Soluzione del modello costruito in blocco, con le variabili come le leggono _assign_solutions e release_model."""
+        raise NotImplementedError
 
     def _optimize_model(self):
         start = time.perf_counter()
