@@ -325,11 +325,7 @@ class CFL_Environment(General_Environment):
     def _post_fn(self):
         open_ids: set[int] = set()
         for hs in self.clusters_solvers:
-            if hs.m.SolCount <= 0:
-                continue
-            for fid, var in hs.x.items():
-                if var.X > 0.5:
-                    open_ids.add(fid)
+            open_ids |= hs.open_ids         # il modello è già stato liberato (release_model)
 
         for f in self.facilities:
             f.is_open = f.id in open_ids

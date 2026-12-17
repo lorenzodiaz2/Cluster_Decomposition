@@ -6,7 +6,7 @@ import networkx as nx
 from caps.mcpa.elements.agent import Agent
 from caps.mcpa.elements.pair import OD_Pair
 from caps.mcpa.elements.path import Path
-from caps.general.general_solver import General_Solver
+from caps.general.general_solver import FIXED_WINDOW_MODES, General_Solver
 from caps.general.improvement import Improvement_Entity
 from caps.general.neighbourhood import NB_Entity
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
@@ -56,6 +56,9 @@ class MCPA_Heuristic_Solver(General_Solver):
         self.E = None
         self.x = None
         self.critical_resources = critical_resources
+        self.od_pairs = od_pairs
+        if improve and improve_mode in FIXED_WINDOW_MODES:
+            self._cluster_costs = self._entity_costs()      # prima di ogni rilascio: soluzione dei cluster (F4)
         if critical_resources and repair_mode == "elastic":
             # score del repair elastico in tutto il repair, rilascio iniziale compreso (E10 di workflow/specs/repair-elastic.md)
             critical_resources.score_mode = "elastic"
@@ -63,10 +66,14 @@ class MCPA_Heuristic_Solver(General_Solver):
             if not critical_resources.is_initially_feasible:
                 self.critical_resources.release_units()
         self.G = G
-        self.od_pairs = od_pairs
         self.A: list[Agent] = [a for od_pair in self.od_pairs for a in od_pair.agents]
         self.SP = {(od.src, od.dst): len(od.k_shortest_paths[0].visits) for od in self.od_pairs} ############# lunghezza totale, NON in passi
 
+
+
+    def release_model(self) -> None:
+        super().release_model()
+        self.x = self.P = self.K = self.E = None
 
 
     def _handle_infeasibility(self):
@@ -228,7 +235,14 @@ class MCPA_Heuristic_Solver(General_Solver):
         frozen_cost = 0
         outside_load = {}
         ods = sorted(self.od_pairs, key=lambda od: od.id)
-        if zone.window and self._imp_outside is not None:
+        free_load = Counter()                       # finestre fisse: carico degli agenti liberi della finestra
+        by_window = zone.window and self._imp_load is not None
+        if by_window:
+            # finestre fisse: carico fermo = carico di tutta la soluzione meno quello degli agenti liberi della finestra
+            outside_load = self._imp_load
+            frozen_cost = self._current_cost()
+            ods = [self._imp_od_by_id[key] for key in zone.entities]
+        elif zone.window and self._imp_outside is not None:
             # passo a finestre: il carico delle coppie fuori dalla zona è fisso per tutto il passo e si calcola una volta
             # (_improvement_snapshot); qui si scorrono solo le coppie della zona (revisione del code-reviewer del
             # 12/12/2026)
@@ -246,6 +260,8 @@ class MCPA_Heuristic_Solver(General_Solver):
                 else:
                     is_blocked = a not in released and blocked is not None and visits == blocked[0]
                 frozen = od.id not in in_zone or is_blocked
+                if frozen and by_window:
+                    continue                        # già nel carico e nel costo di tutta la soluzione
                 if frozen:
                     if a in released and not zone.window:
                         raise RuntimeError(f"agente rilasciato {a.id} fuori dalla zona del passo di miglioramento")
@@ -254,10 +270,14 @@ class MCPA_Heuristic_Solver(General_Solver):
                         frozen_load[v, t] += 1
                 else:
                     model_agents.append(a)
+                    if by_window:
+                        frozen_cost -= a.delay
+                        for t, v in enumerate(visits):
+                            free_load[v, t] += 1
             if od.id in in_zone:
                 self._imp_agents[od.id] = model_agents
 
-        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0) - outside_load.get(r, 0)
+        rho = lambda r: capacity(r[0]) - frozen_load.get(r, 0) - outside_load.get(r, 0) + free_load.get(r, 0)
         self._imp_vars = {}                         # id coppia OD -> [(cammino, ritardo, variabile)]
         users = defaultdict(list)                   # (nodo, tempo) -> variabili che lo usano
         for key in zone.entities:
@@ -364,6 +384,22 @@ class MCPA_Heuristic_Solver(General_Solver):
 
     def _entity_weight(self, entity) -> float:
         return sum(entity.fixed.values()) + entity.released
+
+    _imp_load = None        # finestre fisse: carico di tutta la soluzione attuale (_start_window_load)
+    _imp_od_by_id = None
+
+    def _start_window_load(self) -> None:
+        self._imp_od_by_id = {od.id: od for od in self.od_pairs}
+        self._imp_load = Counter((v, t) for a in self.A for t, v in enumerate(a.path.visits))
+
+    def _shift_window_load(self, zone, sign: int) -> None:
+        for key in zone.entities:
+            for a in self._imp_od_by_id[key].agents:
+                for t, v in enumerate(a.path.visits):
+                    self._imp_load[v, t] += sign
+
+    def _entity_costs(self) -> dict:
+        return {od.id: sum(a.delay for a in od.agents) for od in self.od_pairs}
 
     def _improvement_snapshot(self, entities, zone):
         released = self.critical_resources.released_units

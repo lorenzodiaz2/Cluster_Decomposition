@@ -16,7 +16,7 @@ from caps.mcpa.elements.mcpa_environment import MCPA_Environment
 from caps.mcpa.solver.mcpa_critical_resources import MCPA_Critical_Resources
 from caps.mcpa.solver.mcpa_heuristic_solver import MCPA_Heuristic_Solver
 from caps.general.component_repair import Component_Repair
-from caps.general.general_solver import ELASTIC_COLUMNS
+from caps.general.general_solver import ELASTIC_COLUMNS, FIXED_WINDOW_MODES
 from caps.general.improvement import IMPROVE_COLUMNS
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS
 from caps.general.window import WINDOW_COLUMNS
@@ -243,7 +243,8 @@ def load_run(out_dir: str, run_id: str) -> MCPA_Environment:
 class MCPA_Runner:
     def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True,
                  nb_max_size: float | None = None, nb_target_time: float | None = None):
-        # nb_max_size (M*) e nb_target_time (t*): servono ai run con improve_mode = "neighbourhood" (t* anche "window")
+        # nb_max_size (M*) e nb_target_time (t*): servono ai run con improve_mode = "neighbourhood" (t* anche "window",
+        # M* anche FIXED_WINDOW_MODES)
         # (workflow/specs/improvement-neighbourhoods.md, N5)
         self.nb_max_size = nb_max_size
         self.nb_target_time = nb_target_time
@@ -376,7 +377,8 @@ class MCPA_Runner:
             row.update(self._heuristic_columns(env, critical_resources, repair_solver))
             # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
             # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona. Passo a finestre: solo t* (W5)
-            nb_run = settings.improve and settings.improve_mode == "neighbourhood"
+            # finestre fisse: solo M* (revisione del 16/12/2026)
+            nb_run = settings.improve and settings.improve_mode in ("neighbourhood",) + FIXED_WINDOW_MODES
             row["nb_max_size"] = self.nb_max_size if nb_run else None
             row["nb_target_time"] = (self.nb_target_time if settings.improve
                                      and settings.improve_mode in ("neighbourhood", "window") else None)
@@ -525,7 +527,7 @@ class MCPA_Runner:
                 "n_resolutions": len(solver.resolution_times),
                 "model_time": sum(solver.model_times),
                 "resolution_time": sum(solver.resolution_times),
-                "obj": _attr(solver.m, "ObjVal"),
+                "obj": solver.obj_val,
             })
         return rows
 
@@ -625,7 +627,7 @@ class MCPA_Runner:
                     cols["repair_budget_exhausted"] = repair_solver.budget_exhausted
                 if info is not None:
                     cols.update(info)
-                    if repair_solver.improve_mode in ("neighbourhood", "window"):
+                    if repair_solver.improve_mode in ("neighbourhood", "window") + FIXED_WINDOW_MODES:
                         cols.update(repair_solver.neighbourhood_columns())
                     time_heuristic += (info["improve_model_time"] or 0) + (info["improve_resolution_time"] or 0)
                 if repair_ub is not None and info is not None and info["improve_ran"]:

@@ -3,6 +3,9 @@ Passo a finestre (workflow/specs/improvement-neighbourhoods.md, revisione del 12
 i problemi, con i concetti comuni: entità, opzioni utilizzabili, risorse delle opzioni, domanda rilasciata, risorse
 condivise.
 
+Finestre fisse (stessa spec, "Revisione: finestre fisse M*", F1–F4): la costruzione di una finestra è la stessa, con
+dimensione sempre M*; all'inizio di ogni giro l'ordine si ricalcola con il danno di ogni entità (update_order).
+
 Una finestra è un sottoinsieme delle entità della zona del passo di miglioramento (caps/general/improvement.py); il
 modello su una finestra è il modello della zona ristretto alle sue entità, con le altre ferme. Qui si calcolano l'ordine
 delle entità (distanza dal danno del repair) e la costruzione delle finestre; il ciclo è in General_Solver.
@@ -68,17 +71,26 @@ class Window_Plan:
         self.order = sorted(self.keys, key=lambda k: (dist[k], k))
         self.rank = {k: i for i, k in enumerate(self.order)}
 
+    def update_order(self, damage: dict) -> None:
+        """
+        F4: ordine lessicografico per distanza dal danno (dalla più bassa), danno dell'entità (dal più grande), id.
+        damage = {key: danno}; l'arrotondamento evita che residui numerici di Gurobi (MS-CFL) decidano un pareggio.
+        """
+        self.order = sorted(self.keys, key=lambda k: (self.distance[k], -round(damage[k], 6), k))
+        self.rank = {k: i for i, k in enumerate(self.order)}
+
     def first_uncovered(self, covered: set):
         for k in self.order:
             if k not in covered:
                 return k
         return None
 
-    def window(self, start, size: float) -> list:
+    def window(self, start, size: float, covered: set = frozenset()) -> list:
         """
         W2.2: finestra a catena dalla partenza lungo le risorse delle opzioni utilizzabili, a livelli (prima le entità più
         vicine alla partenza, a parità l'ordine del piano), finché la prossima entità farebbe superare la dimensione; la
         partenza entra sempre. Ritorna le chiavi in ordine crescente.
+        covered (F5): a parità di livello entrano prima le entità che non sono in covered, cioè non ancora viste nel giro.
         """
         chosen = {start}
         load = self.weight[start]
@@ -95,7 +107,7 @@ class Window_Plan:
                         if j not in chosen:
                             nxt.add(j)
             layer = []
-            for j in sorted(nxt, key=self.rank.__getitem__):
+            for j in sorted(nxt, key=lambda j: (j in covered, self.rank[j])):
                 if load + self.weight[j] > size:
                     return sorted(chosen)
                 chosen.add(j)

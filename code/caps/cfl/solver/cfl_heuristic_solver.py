@@ -9,7 +9,7 @@ from gurobipy import GRB
 from caps.cfl.elements.client import Client
 from caps.cfl.elements.facility import Facility
 from caps.cfl.solver.cfl_critical_resources import CFL_Critical_Resources
-from caps.general.general_solver import General_Solver
+from caps.general.general_solver import FIXED_WINDOW_MODES, General_Solver
 from caps.general.improvement import EPS_DEMAND, Improvement_Entity, fixed_moves
 from caps.general.neighbourhood import NB_Entity
 
@@ -75,6 +75,8 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
 
         self.critical_resources = critical_resources
+        if improve and improve_mode in FIXED_WINDOW_MODES:
+            self._cluster_costs = self._entity_costs()      # prima di ogni rilascio: soluzione dei cluster (F4)
         if critical_resources:
             if initial_release and not critical_resources.is_initially_feasible:
                 self.critical_resources.release_units()
@@ -89,6 +91,14 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
         self.repair_clients: list[Client] = []
         self.repair_demand: dict[int, int] = {}
+        self.open_ids: set[int] = set()     # facility aperte nella soluzione del modello, salvate da release_model
+
+    def release_model(self) -> None:
+        if self.m is not None and self.m.SolCount > 0:
+            self.open_ids = {fid for fid, var in self.x.items() if var.X > 0.5}
+        super().release_model()
+        self.x = self.y = self.E = None
+        self.cost = {}
 
     def _set_variables(self):
         E = defaultdict(list)
@@ -272,7 +282,16 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
 
         frozen = defaultdict(float)     # carico della parte ferma λ^F
         clients = self.clients
-        if zone.window and self._imp_outside is not None:
+        by_window = zone.window and self._imp_load is not None
+        if by_window:
+            # finestre fisse: carico fermo = carico di tutta la soluzione meno le spedizioni della finestra (la loro
+            # domanda bloccata si riaggiunge nel ciclo qui sotto)
+            frozen.update(self._imp_load)
+            clients = [client_by_id[cid] for cid in zone.entities]
+            for c in clients:
+                for fid, q in c.shipment_by_facility.items():
+                    frozen[fid] -= q
+        elif zone.window and self._imp_outside is not None:
             # passo a finestre: il carico dei clienti fuori dalla zona è fisso per tutto il passo e si calcola una volta
             # (_improvement_snapshot); qui si scorrono solo i clienti della zona (revisione del code-reviewer del
             # 12/12/2026)
@@ -420,6 +439,26 @@ class CFL_Heuristic_Solver(General_Solver, ABC):
     # domanda fissa si controlla già rispetto alla soluzione del repair (fixed_moves su e.fixed, W6).
 
     _imp_outside = None     # (carico per facility, clienti della zona) della parte fuori dalla zona, fissata all'inizio
+
+    _imp_load = None        # finestre fisse: carico di ogni facility nella soluzione attuale (_start_window_load)
+    _imp_client_by_id = None
+
+    def _start_window_load(self) -> None:
+        self._imp_client_by_id = {c.id: c for c in self.clients}
+        self._imp_load = defaultdict(float)
+        self._shift_load(self.clients, +1)
+
+    def _shift_window_load(self, zone, sign: int) -> None:
+        self._shift_load([self._imp_client_by_id[cid] for cid in zone.entities], sign)
+
+    def _shift_load(self, clients, sign: int) -> None:
+        for c in clients:
+            for fid, q in c.shipment_by_facility.items():
+                self._imp_load[fid] += sign * q
+
+    def _entity_costs(self) -> dict:
+        # costo di spedizione di ogni cliente, senza aperture
+        return {c.id: sum(self._unit_cost(c, fid) * q for fid, q in c.shipment_by_facility.items()) for c in self.clients}
 
     def _improvement_snapshot(self, entities, zone):
         # carico dei clienti fuori dalla zona (fermi per tutto il passo) e clienti della zona, nell'ordine di self.clients

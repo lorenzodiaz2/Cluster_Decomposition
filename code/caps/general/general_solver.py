@@ -10,7 +10,10 @@ from caps.general.improvement import IMPROVE_COLUMNS, compute_zone
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS, Neighbourhood_Search
 from caps.general.window import WINDOW_COLUMNS, Window_Plan, restrict_zone
 
-IMPROVE_MODES = ("zone", "neighbourhood", "window")
+# finestre fisse di dimensione massima M* (F1–F5 di workflow/specs/improvement-neighbourhoods.md): "fixed_window_new" mette
+# in ogni finestra prima le entità non ancora viste nel giro (F5). Dopo il confronto (Task 15) ne resta una sola
+FIXED_WINDOW_MODES = ("fixed_window", "fixed_window_new")
+IMPROVE_MODES = ("zone", "neighbourhood", "window") + FIXED_WINDOW_MODES
 # passo a finestre (W3 di workflow/specs/improvement-neighbourhoods.md): limite per finestra = WINDOW_TL_FACTOR * t*;
 # la dimensione si dimezza sopra WINDOW_SLOW * t* e raddoppia sotto WINDOW_FAST * t*
 WINDOW_TL_FACTOR = 10
@@ -60,6 +63,7 @@ class General_Solver(ABC):
         nb_target_time: float | None = None
     ):
         self.m = None
+        self.obj_val = None     # valore della soluzione, salvato da release_model
         self.status = None
         self.time_limit = time_limit
         self.model_times = []
@@ -113,18 +117,22 @@ class General_Solver(ABC):
         # tipo di passo (workflow/specs/improvement-neighbourhoods.md): "zone" = passo con la zona esatta
         # (repair-improvement.md), "neighbourhood" = passo a vicinati (caps/general/neighbourhood.py), con tetto M* e tempo
         # obiettivo t* dello stress test (N5) e budget del passo = time_limit (N1); "window" = passo a finestre (revisione
-        # del 12/12/2026, caps/general/window.py), con t* (W3) e budget del passo = time_limit
+        # del 12/12/2026, caps/general/window.py), con t* (W3) e budget del passo = time_limit; FIXED_WINDOW_MODES = finestre
+        # fisse di dimensione massima M* (revisione del 16/12/2026, F1–F4), senza t*
         if improve_mode not in IMPROVE_MODES:
             raise ValueError(f"improve_mode '{improve_mode}' non valido (ammessi: {IMPROVE_MODES})")
         if improve_mode == "neighbourhood" and (nb_max_size is None or nb_target_time is None):
             raise ValueError("il passo a vicinati richiede nb_max_size (M*) e nb_target_time (t*)")
         if improve_mode == "window" and (nb_target_time is None or nb_target_time <= 0):
             raise ValueError("il passo a finestre richiede nb_target_time (t*) positivo")
+        if improve_mode in FIXED_WINDOW_MODES and (nb_max_size is None or nb_max_size <= 0):
+            raise ValueError("il passo a finestre fisse richiede nb_max_size (M*) positivo")
         self.improve_mode = improve_mode
         self.nb_max_size = nb_max_size
         self.nb_target_time = nb_target_time
         self.nb_info: dict = {key: None for key in NEIGHBOURHOOD_COLUMNS + WINDOW_COLUMNS}
         self.nb_search = None
+        self._cluster_costs: dict | None = None     # {entità: costo nella soluzione del suo cluster}, per F4
 
 
     def _budget_left(self) -> float:
@@ -175,6 +183,20 @@ class General_Solver(ABC):
             self.run_improvement()
 
 
+    def release_model(self) -> None:
+        """
+        Libera il modello di Gurobi quando non serve più (Task 14 di workflow/specs/improvement-neighbourhoods.md): i
+        cluster si liberano appena risolti, così in memoria c'è un solo modello di cluster alla volta. Prima salva il
+        valore della soluzione (None se non c'è); stato e tempi restano nel solver. I solver dei problemi lasciano anche
+        variabili e indici del modello.
+        """
+        if self.m is None:
+            return
+        self.obj_val = self.m.ObjVal if self.m.SolCount > 0 else None
+        self.m.dispose()
+        self.m = None
+
+
     # ------------------------------------------------------------------ passo di miglioramento
 
     def run_improvement(self):
@@ -183,11 +205,11 @@ class General_Solver(ABC):
         essere ammissibile: domanda bloccata e zona (parte comune), poi il modello finale del problema sulle entità della
         zona, con la soluzione attuale come prima soluzione (I1) e gli stessi parametri del repair model (I5). Se la zona
         è vuota non si costruisce nessun modello. Si può chiamare anche senza repair (soluzione unita ammissibile, I4).
-        Con improve_mode = "neighbourhood" esegue invece il passo a vicinati.
+        Con improve_mode = "neighbourhood" esegue invece il passo a vicinati, con "window" e FIXED_WINDOW_MODES quello a finestre.
         """
         if self.improve_mode == "neighbourhood":
             return self.run_neighbourhood_improvement()
-        if self.improve_mode == "window":
+        if self.improve_mode == "window" or self.improve_mode in FIXED_WINDOW_MODES:
             return self.run_window_improvement()
         info = self.improve_info
         start = time.perf_counter()     # improve_model_time comprende entità, zona e costruzione del modello
@@ -283,7 +305,13 @@ class General_Solver(ABC):
         passo (= time_limit, N1) (W4). Colonne di sempre con lo stesso significato, come il passo a vicinati:
         improve_model_time = tempo fuori da Gurobi, improve_resolution_time = somma dei tempi delle finestre; unità e
         attivazioni cambiate contate alla fine rispetto alla soluzione del repair (W5). Colonne nuove in nb_info.
+
+        Con improve_mode in FIXED_WINDOW_MODES (F1–F5 della stessa spec) ogni finestra ha al massimo peso M*: la zona intera si
+        risolve solo se sta in M*, la dimensione non cambia mai e l'unico limite di tempo è il budget del passo. L'ordine
+        delle entità si ricalcola all'inizio di ogni giro con il danno = costo attuale − costo nella soluzione del cluster.
         """
+        fixed = self.improve_mode in FIXED_WINDOW_MODES
+        new_first = self.improve_mode == "fixed_window_new"       # F5
         info = self.improve_info
         step_start = time.perf_counter()
         entities = self._improvement_entities()
@@ -303,7 +331,7 @@ class General_Solver(ABC):
             snapshot = self._improvement_snapshot(entities, zone)
             plan = Window_Plan(entities, zone, self._option_resources, self._entity_weight)
             t_star = self.nb_target_time
-            size = cap = plan.total_weight
+            size = cap = self.nb_max_size if fixed else plan.total_weight
             covered, pass_improved = set(), False
             cost = start_cost
             info["improve_ran"] = True
@@ -313,10 +341,17 @@ class General_Solver(ABC):
                     stop = "budget"
                     break
                 whole = size >= plan.total_weight
+                if fixed and not covered:
+                    # F4: nuovo giro, danno ricalcolato sulla soluzione attuale
+                    now = self._entity_costs()
+                    plan.update_order({k: now[k] - self._cluster_costs[k] for k in plan.keys})
+                    # carico di tutta la soluzione: si calcola qui e poi si aggiorna solo per le entità della finestra;
+                    # rifarlo a ogni giro evita che gli arrotondamenti si sommino (MS-CFL)
+                    self._start_window_load()
                 if whole:
                     window = list(plan.keys)
                 else:
-                    window = plan.window(plan.first_uncovered(covered), size)
+                    window = plan.window(plan.first_uncovered(covered), size, covered if new_first else frozenset())
                 sub = restrict_zone(zone, window)
                 m = gp.Model("improve_window")
                 m.Params.OutputFlag = self.output_flag
@@ -325,7 +360,7 @@ class General_Solver(ABC):
                 if left <= 0:
                     stop = "budget"
                     break
-                m.Params.TimeLimit = min(WINDOW_TL_FACTOR * t_star, left)
+                m.Params.TimeLimit = left if fixed else min(WINDOW_TL_FACTOR * t_star, left)
                 t0 = time.perf_counter()
                 m.optimize()
                 t = time.perf_counter() - t0
@@ -339,6 +374,8 @@ class General_Solver(ABC):
                 # come il passo a zona: si assegna se non costa più della soluzione attuale (N9.3: altrimenti resta quella)
                 if m.SolCount > 0 and frozen_cost + m.ObjVal <= cost + tol:
                     state = self._window_state(entities, sub)
+                    if fixed:
+                        self._shift_window_load(sub, -1)
                     self._assign_improvement(m, entities, sub)
                     new_cost = self._current_cost()
                     if new_cost > cost + tol:
@@ -356,12 +393,14 @@ class General_Solver(ABC):
                         n_improving += 1
                         time_to_best = time.perf_counter() - step_start
                     cost = new_cost
-                if whole:
-                    if m.Status == GRB.OPTIMAL:
-                        stop = "zone_optimal"
-                        if math.isfinite(m.ObjBound):
-                            info["improve_bound"] = frozen_cost + m.ObjBound
-                        break
+                    if fixed:
+                        self._shift_window_load(sub, +1)      # soluzione nuova, o quella di prima se si è tornati indietro
+                if whole and m.Status == GRB.OPTIMAL:
+                    stop = "zone_optimal"
+                    if math.isfinite(m.ObjBound):
+                        info["improve_bound"] = frozen_cost + m.ObjBound
+                    break
+                if whole and not fixed:
                     covered, pass_improved = set(), False     # zona intera non all'ottimo: nuovo giro (W4)
                 else:
                     covered.update(window)
@@ -369,9 +408,12 @@ class General_Solver(ABC):
                     if len(covered) == len(plan.keys):
                         n_passes += 1
                         if not pass_improved:
-                            stop = "no_improvement"
+                            # finestre fisse: una finestra si ferma per tempo solo quando finisce il budget del passo
+                            stop = "budget" if fixed and hit_tl else "no_improvement"
                             break
                         covered, pass_improved = set(), False
+                if fixed:
+                    continue        # F1: la dimensione resta M*
                 # W3: dimensione adattata al tempo; dopo un limite di tempo non si torna sopra la metà di quella dimensione
                 used = min(size, plan.total_weight)
                 if hit_tl or whole:
@@ -401,6 +443,24 @@ class General_Solver(ABC):
     def _entity_weight(self, entity) -> float:
         """Peso di un'entità (Improvement_Entity) per la dimensione delle finestre, come nel limite M dei cluster (W2.3)."""
         return 1
+
+    def _entity_costs(self) -> dict:
+        """
+        Finestre fisse (F4): {key: costo che l'entità paga adesso per la sua domanda}, senza costi di attivazione. I solver
+        dei problemi lo salvano in _cluster_costs prima del primo rilascio: è il costo nella soluzione dei cluster.
+        """
+        raise NotImplementedError
+
+    def _start_window_load(self) -> None:
+        """
+        Finestre fisse: calcola in _imp_load il carico di ogni risorsa nella soluzione attuale. Il carico fermo di una
+        finestra è questo meno quello delle sue unità libere, senza riscorrere tutte le entità della zona.
+        """
+        raise NotImplementedError
+
+    def _shift_window_load(self, zone, sign: int) -> None:
+        """Finestre fisse: toglie (sign = -1) o aggiunge (+1) a _imp_load il carico attuale delle entità della finestra."""
+        raise NotImplementedError
 
     def _improvement_snapshot(self, entities, zone):
         """

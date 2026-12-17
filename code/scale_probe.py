@@ -268,7 +268,7 @@ def worker_heur(problem: str, q: int, offset: int, replica: int, out_file: str) 
     out["peak_mb_children_max"] = _peak_mb("children")   # vedi _peak_mb: non va sommato al picco del padre
     # impronte di matrice di similarità e partizione, calcolate dopo le misure di tempo: confrontando due sonde con
     # implementazioni diverse (Task 2) si verifica che i risultati coincidano, o si conta quante partizioni cambiano
-    out["similarity_sha1"] = hashlib.sha1(np.ascontiguousarray(env.similarity_matrix).tobytes()).hexdigest()
+    out["similarity_sha1"] = hashlib.sha1(env.similarity_matrix.toarray().tobytes()).hexdigest()
     partition = sorted(sorted(int(i) for i in env._cluster_element_indices(c)) for c in env.clusters)
     out["partition_sha1"] = hashlib.sha1(json.dumps(partition).encode()).hexdigest()
     out.update(_gpu_peak_mb())   # picco della GPU (NJ); le metriche girano su CPU, quindi coincide con quello dopo NJ

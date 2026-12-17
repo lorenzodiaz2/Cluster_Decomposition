@@ -6,9 +6,13 @@ from abc import ABC, abstractmethod
 import multiprocessing as mp
 import networkx as nx
 import numpy as np
+from scipy.sparse import csr_matrix, diags
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import eigsh
 
 from caps.general.general_cluster import General_Cluster
 from clustering.average.average_linkage import AverageLinkagePartition
+from clustering.average.capped_average_linkage import CappedAverageLinkage
 from clustering.nj.tree_partition import TreePartition
 from clustering.random.random_partition import RandomPartition
 from utils.grid_utils import set_replicated_quadrants, walls_with_gates, city_blocks
@@ -22,6 +26,10 @@ T = TypeVar("T")
 
 
 class General_Environment(ABC):
+    # autovalori del laplaciano: fino a questa dimensione di una componente calcolo diretto, sopra iterativo (solo una
+    # scelta di calcolo, il risultato è lo stesso)
+    DENSE_EIGEN_MAX = 2000
+
     def __init__(
         self,
         grid_side: int | None = None,
@@ -51,13 +59,17 @@ class General_Environment(ABC):
         self.G = None
         self.elements = []
         self.clusters: list[General_Cluster] = []
-        self.similarity_matrix = None
+        self.similarity_matrix = None                    # sparsa (CSR) simmetrica, solo i valori positivi
+        self._element_cluster_sums = None                # somme di similarità per gli indici (_compute_cluster_sums)
+        self._cluster_sums = None
         self.set_time = None
         self.matrix_time = None
         self.partition_time = None
         self.seed = seed if reproducibility_flag else None
         self.rng = random.Random(self.seed)
-        self.partitioner = partitioner                   # "nj", "average" (average linkage) oppure "random"
+        self.partitioner = partitioner                   # "nj", "average" (average linkage con albero e taglio),
+                                                         # "average_capped" (average linkage con M dentro le unioni,
+                                                         # workflow/specs/average-linkage.md) oppure "random"
         self.family = family                             # "quadrants", "uniform", "hotspots"
         self.family_params = family_params or {}         # parametri della famiglia (L_min, L_max, n_hotspots, sigma, noise, obstacles, ...)
         self.remove_rnd_nodes_flag = remove_rnd_nodes_flag
@@ -174,45 +186,56 @@ class General_Environment(ABC):
                 self.G.remove_nodes_from([v for v in list(self.G.nodes) if v not in largest_cc])
 
 
+    def _compute_cluster_sums(self) -> None:
+        """
+        Somme di similarità su cui si basano gli indici, senza tabelle n×n (C4 di workflow/specs/average-linkage.md):
+        - _element_cluster_sums (n×m, sparsa): similarità di ogni entità con tutte le entità di ogni cluster;
+        - _cluster_sums (m×m): similarità totale tra ogni coppia di cluster; sulla diagonale ogni coppia interna conta
+          due volte.
+        """
+        n, m = len(self.elements), len(self.clusters)
+        labels = self._build_cluster_labels()
+        member = csr_matrix((np.ones(n), (np.arange(n), labels)), shape=(n, m))
+        self._element_cluster_sums = (self.similarity_matrix @ member).tocsr()
+        self._cluster_sums = (member.T @ self._element_cluster_sums).toarray()
+
+
+    def _cross_sums(self) -> np.ndarray:
+        """_cluster_sums con la diagonale a zero: solo la similarità tra cluster diversi."""
+        W = self._cluster_sums.copy()
+        np.fill_diagonal(W, 0.0)
+        return W
+
+
     def _compute_similarity_index(self):
-        S = self.similarity_matrix
-        sim_total = S.sum() / 2
+        sim_total = self.similarity_matrix.sum() / 2
 
         if sim_total == 0:
             self.similarity_index = 0.0
             self.cluster_similarity_indexes = [0.0 for _ in self.clusters]
             return
 
-        sim_intra_global = 0.0
-        cluster_indexes = []
+        intra = np.diag(self._cluster_sums) / 2
+        total = intra + self._cross_sums().sum(axis=1)
+        self.similarity_index = float(intra.sum() / sim_total)
+        self.cluster_similarity_indexes = [float(i / t) if t > 0 else 0.0 for i, t in zip(intra, total)]
 
-        n = S.shape[0]
-        all_ids = np.arange(n)
 
-        for cluster in self.clusters:
-            element_ids = np.array([self._cluster_elements_index[element.id] for element in cluster.elements], dtype=int)
-
-            if len(element_ids) <= 1:
-                cluster_indexes.append(0.0)
-                continue
-
-            sub = S[np.ix_(element_ids, element_ids)]
-            sim_intra_C = np.triu(sub, k=1).sum()
-            sim_intra_global += sim_intra_C
-
-            outside = np.setdiff1d(all_ids, element_ids, assume_unique=True)
-            if outside.size > 0:
-                sim_cross_C = S[np.ix_(element_ids, outside)].sum()
-            else:
-                sim_cross_C = 0.0
-
-            sim_tot_C = sim_intra_C + sim_cross_C
-            R_C = 0.0 if sim_tot_C == 0 else float(sim_intra_C / sim_tot_C)
-
-            cluster_indexes.append(R_C)
-
-        self.similarity_index = float(sim_intra_global / sim_total)
-        self.cluster_similarity_indexes = cluster_indexes
+    @staticmethod
+    def _sparse_similarity(rows: list, n: int) -> csr_matrix:
+        """
+        Matrice di similarità sparsa dalle righe [(i, colonne j > i, valori)]: solo i valori positivi, in tutte e due le
+        metà. Una coppia assente vale 0 (C1 di workflow/specs/average-linkage.md).
+        """
+        row = np.concatenate([np.full(len(cols), i) for i, cols, _ in rows] or [np.zeros(0, int)])
+        col = np.concatenate([cols for _, cols, _ in rows] or [np.zeros(0, int)])
+        val = np.concatenate([vals for _, _, vals in rows] or [np.zeros(0)])
+        keep = val > 0
+        row, col, val = row[keep], col[keep], val[keep]
+        S = csr_matrix((np.concatenate([val, val]), (np.concatenate([row, col]), np.concatenate([col, row]))),
+                       shape=(n, n))
+        S.sort_indices()
+        return S
 
 
     def compute_clusters(
@@ -222,7 +245,6 @@ class General_Environment(ABC):
     ):
         start = time.perf_counter()
         n = len(self.elements)
-        self.similarity_matrix = np.zeros((n, n), dtype=float)
         self._cluster_elements_index = {el.id: i for i, el in enumerate(self.elements)}
 
         if implementation.FAST_SIMILARITY:
@@ -238,9 +260,6 @@ class General_Environment(ABC):
                 initargs=(self.elements, sim_fn, resource_weights, resources_of, entities_of),
             ) as pool:
                 results = pool.map(compute_similarity_row_indexed, range(n - 1))
-            for i, cols, vals in results:
-                self.similarity_matrix[i, cols] = vals
-                self.similarity_matrix[cols, i] = vals
         else:
             with mp.Pool(
                 processes=mp.cpu_count(),
@@ -248,19 +267,20 @@ class General_Environment(ABC):
                 initargs=(self.elements, sim_fn, resource_weights),
             ) as pool:
                 results = pool.map(compute_similarity_row, range(n - 1))
+            results = [(i, np.flatnonzero(row), row[np.flatnonzero(row)]) for i, row in results]
 
-            for i, row in results:
-                self.similarity_matrix[i, i + 1:] = row[i + 1:]
-                self.similarity_matrix[i + 1:, i] = row[i + 1:]
-
+        self.similarity_matrix = self._sparse_similarity(results, n)
+        del results
         self.matrix_time = time.perf_counter() - start
 
         start = time.perf_counter()
         weight_for_element = self._build_weight()
         if self.partitioner == "nj":
-            tree = TreePartition(self.similarity_matrix, weight_for_element, self.max_cluster_size)
+            tree = TreePartition(self.similarity_matrix.toarray(), weight_for_element, self.max_cluster_size)
         elif self.partitioner == "average":
-            tree = AverageLinkagePartition(self.similarity_matrix, weight_for_element, self.max_cluster_size)
+            tree = AverageLinkagePartition(self.similarity_matrix.toarray(), weight_for_element, self.max_cluster_size)
+        elif self.partitioner == "average_capped":
+            tree = CappedAverageLinkage(self.similarity_matrix, weight_for_element, self.max_cluster_size)
         elif self.partitioner == "random":
             tree = RandomPartition(self.similarity_matrix, weight_for_element, self.max_cluster_size, seed=self.seed)
         else:
@@ -270,6 +290,7 @@ class General_Environment(ABC):
         self._build_clusters(tree)
 
         self.partition_time = time.perf_counter() - start
+        self._compute_cluster_sums()
         self._compute_congestion_indexes()
         self._compute_similarity_index()
         self._compute_max_mean_intercluster_similarity()
@@ -277,6 +298,7 @@ class General_Environment(ABC):
         self._compute_spectral_metrics()
         self._compute_expected_clusters()
         self.compute_metrics()
+        self._element_cluster_sums = self._cluster_sums = None
 
 
     def _merge(self, clusters, condition_fn: Callable):
@@ -334,11 +356,13 @@ class General_Environment(ABC):
         resource_weights: dict | None = None
     ):
         self.compute_clusters(sim_fn, resource_weights)
+        self.similarity_matrix = None       # n×n: dopo partizione e indici non serve più (Task 14, vedi release_model)
         self.clusters_solvers = []
 
         for cluster in self.clusters:
             hs = solver_maker(self, cluster)
             hs.solve()
+            hs.release_model()
             self.clusters_solvers.append(hs)
             # come nell'Algoritmo 1: il primo cluster non risolto all'ottimo fa fallire il metodo, inutile risolvere gli altri
             if hs.status != "OPTIMAL":
@@ -393,41 +417,11 @@ class General_Environment(ABC):
         )
 
     def _compute_max_mean_intercluster_similarity(self) -> None:
-        """
-        Ritorna:
-          - max_mean_sim: massimo della similarità media tra coppie di cluster (A != B)
-          - argmax_pair: (idx_cluster_A, idx_cluster_B) che realizza il massimo, oppure None se non definito
-        """
-        S = self.similarity_matrix
-        if S is None or self.clusters is None or len(self.clusters) < 2:
+        """Massimo, tra le coppie di cluster diversi, della similarità media tra le loro entità."""
+        if self.clusters is None or len(self.clusters) < 2:
             return
-
-        # Pre calcolo indici elementi per cluster
-        cluster_ids = [self._cluster_element_indices(c) for c in self.clusters]
-        sizes = [len(ids) for ids in cluster_ids]
-
-        max_mean = 0.0
-
-        for a in range(len(cluster_ids) - 1):
-            Ia = cluster_ids[a]
-            na = sizes[a]
-            if na == 0:
-                continue
-
-            for b in range(a + 1, len(cluster_ids)):
-                Ib = cluster_ids[b]
-                nb = sizes[b]
-                if nb == 0:
-                    continue
-
-                cross_sum = float(S[np.ix_(Ia, Ib)].sum())
-                mean_sim = cross_sum / (na * nb)
-
-                if mean_sim > max_mean:
-                    max_mean = mean_sim
-
-        self.max_mean_intercluster_similarity = max_mean
-
+        sizes = np.array([len(c.elements) for c in self.clusters], dtype=float)
+        self.max_mean_intercluster_similarity = float((self._cross_sums() / np.outer(sizes, sizes)).max())
 
 
     def _build_cluster_labels(self) -> np.ndarray:
@@ -449,6 +443,10 @@ class General_Environment(ABC):
         self,
         distance_eps: float = 1e-12,
     ) -> None:
+        """
+        Silhouette con distanza 1 - S / max(S), in [0, 1]. Distanza media di un'entità da un cluster = 1 - similarità
+        media / max(S): bastano le somme per cluster, e un cluster con cui l'entità non compete sta a distanza 1.
+        """
         S = self.similarity_matrix
         if S is None or self.clusters is None or len(self.clusters) < 2:
             self.silhouette_score = 0.0
@@ -456,42 +454,25 @@ class General_Environment(ABC):
             return
 
         n = S.shape[0]
-        labels = self._build_cluster_labels()
-
-        cluster_ids = [self._cluster_element_indices(c) for c in self.clusters]
-        cluster_sizes = np.array([len(ids) for ids in cluster_ids], dtype=int)
-
-        if np.sum(cluster_sizes > 0) < 2:
-            self.silhouette_score = 0.0
-            self.element_silhouette_scores = None
-            return
-
-        Smax = float(S.max()) if n > 0 else 0.0
+        Smax = float(S.max()) if S.nnz > 0 else 0.0
         if Smax <= 0.0:
             self.silhouette_score = 0.0
             self.element_silhouette_scores = np.zeros(n, dtype=float)
             return
 
-
-        D = 1.0 - S / Smax  # distanza in [0,1], adimensionale
-        np.fill_diagonal(D, 0.0)
-
-        s = np.zeros(n, dtype=float)  # singoletti -> s = 0 (definizione standard)
-
+        labels = self._build_cluster_labels()
+        sizes = np.array([len(c.elements) for c in self.clusters], dtype=float)
+        sums = self._element_cluster_sums
+        s = np.zeros(n, dtype=float)                  # singoletti -> s = 0 (definizione standard)
         for i in range(n):
             ci = labels[i]
-            ids_ci = cluster_ids[ci]
-            if len(ids_ci) <= 1:
+            if sizes[ci] <= 1:
                 continue
-
-            a_i = D[i, ids_ci].sum() / (len(ids_ci) - 1)  # D[i,i] = 0, quindi è già escluso
-
-            others = [D[i, ids].mean() for c, ids in enumerate(cluster_ids)
-                      if c != ci and len(ids) > 0]
-            if not others:
-                continue
-            b_i = min(others)
-
+            cols = sums.indices[sums.indptr[i]:sums.indptr[i + 1]]
+            vals = sums.data[sums.indptr[i]:sums.indptr[i + 1]]
+            own = cols == ci
+            a_i = 1.0 - vals[own].sum() / (sizes[ci] - 1) / Smax
+            b_i = 1.0 - (vals[~own] / sizes[cols[~own]]).max(initial=0.0) / Smax
             denom = max(a_i, b_i)
             s[i] = 0.0 if denom <= distance_eps else (b_i - a_i) / denom
 
@@ -500,8 +481,7 @@ class General_Environment(ABC):
 
 
     def _compute_spectral_metrics(self, zero_tol: float = 1e-9) -> None:
-        S = self.similarity_matrix
-        if S is None or not self.clusters:
+        if not self.clusters:
             return
 
         N = len(self.clusters)
@@ -511,23 +491,7 @@ class General_Environment(ABC):
             self.max_eigengap = 0.0
             return
 
-        W_cond = np.zeros((N, N), dtype=float)
-        cluster_ids = [self._cluster_element_indices(c) for c in self.clusters]
-
-        for i in range(N):
-            idx_i = cluster_ids[i]
-            if len(idx_i) == 0:
-                continue
-            for j in range(i + 1, N):
-                idx_j = cluster_ids[j]
-                if len(idx_j) == 0:
-                    continue
-
-                cross_sim = float(S[np.ix_(idx_i, idx_j)].sum())
-                W_cond[i, j] = cross_sim
-                W_cond[j, i] = cross_sim
-
-        L = self._normalized_laplacian(W_cond)
+        L = self._normalized_laplacian(self._cross_sums())
         eigenvalues = np.linalg.eigvalsh(L)
 
         Z = np.sum(eigenvalues <= zero_tol)
@@ -544,8 +508,7 @@ class General_Environment(ABC):
         K_actual = len(self.clusters) if self.clusters else 1
 
         k_max = min(N - 1, max(k_max, 2 * K_actual))
-        L = self._normalized_laplacian(S)
-        eigenvalues = np.linalg.eigvalsh(L)[:k_max + 1]
+        eigenvalues = self._lowest_laplacian_eigenvalues(S, k_max + 1)
 
         if len(eigenvalues) > 1:
             k_expected = int(np.argmax(np.diff(eigenvalues))) + 1
@@ -553,6 +516,36 @@ class General_Environment(ABC):
             k_expected = 1
 
         self.clustering_distortion_ratio = float(k_expected) / K_actual
+
+
+    @classmethod
+    def _lowest_laplacian_eigenvalues(cls, S: csr_matrix, k: int) -> np.ndarray:
+        """
+        I k autovalori più bassi del laplaciano normalizzato di S (sparsa), in ordine crescente. Si calcolano per componente
+        connessa: lo zero compare una volta per componente, e un metodo iterativo su tutta la matrice può perdere le
+        copie di un autovalore ripetuto. Componenti piccole: calcolo diretto, come prima; grandi: Lanczos (ARPACK) sugli
+        autovalori più alti di I - L, senza costruire la matrice piena.
+        """
+        n_comp, labels = connected_components(S, directed=False)
+        order = np.argsort(labels, kind="stable")
+        bounds = np.searchsorted(labels[order], np.arange(n_comp + 1))
+        found = []
+        for c in range(n_comp):
+            ids = order[bounds[c]:bounds[c + 1]]
+            n_c = len(ids)
+            if n_c == 1:
+                found.append(np.zeros(1))             # entità che non compete con nessuno
+                continue
+            sub = S[ids][:, ids]
+            if n_c <= cls.DENSE_EIGEN_MAX or k >= n_c // 4:
+                found.append(np.linalg.eigvalsh(cls._normalized_laplacian(sub.toarray()))[:k])
+            else:
+                inv_sqrt = diags(1.0 / np.sqrt(np.asarray(sub.sum(axis=1)).ravel()))
+                v0 = np.random.default_rng(0).random(n_c)           # partenza fissa: stesso risultato a ogni esecuzione
+                top = eigsh(inv_sqrt @ sub @ inv_sqrt, k=k, which="LA", v0=v0, return_eigenvectors=False)
+                found.append(np.sort(1.0 - top))
+        return np.sort(np.concatenate(found))[:k]
+
 
     @abstractmethod
     def _ensure_expected_occupancy_cache(self) -> None:
@@ -602,7 +595,7 @@ class General_Environment(ABC):
         m = len(self.clusters)
 
         # 1. Metriche Topologiche
-        non_zero_S = S[S > 0]
+        non_zero_S = S.data                 # solo i valori positivi, ogni coppia due volte
         if len(non_zero_S) > 0:
             # Interaction Density
             self.interaction_density = len(non_zero_S) / (n * (n - 1)) if n > 1 else 0.0
@@ -617,7 +610,7 @@ class General_Environment(ABC):
             self.similarity_skewness = 0.0
 
         # Similarity Gini Index
-        s_degrees = np.sum(S, axis=1)
+        s_degrees = np.asarray(S.sum(axis=1)).ravel()
         s_deg_sorted = np.sort(s_degrees)
         s_deg_sum = np.sum(s_deg_sorted)
         if s_deg_sum > 0:
@@ -633,15 +626,9 @@ class General_Environment(ABC):
 
         # Boundary Entities Ratio
         labels = self._build_cluster_labels()
-        S_cluster = np.zeros((n, m))
-        for k in range(m):
-            indices_k = np.where(labels == k)[0]
-            if len(indices_k) > 0:
-                S_cluster[:, k] = np.sum(S[:, indices_k], axis=1)
-
         if n > 0:
-            own = S_cluster[np.arange(n), labels]
-            best = S_cluster.max(axis=1)
+            own = np.asarray(self._element_cluster_sums[np.arange(n), labels]).ravel()
+            best = self._element_cluster_sums.max(axis=1).toarray().ravel()
             self.boundary_entities_ratio = float(np.sum(best > own + 1e-12) / n)
         else:
             self.boundary_entities_ratio = 0.0
