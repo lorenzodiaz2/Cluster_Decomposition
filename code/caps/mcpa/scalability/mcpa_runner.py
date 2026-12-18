@@ -40,13 +40,13 @@ INDICATORS = [
 
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
-                 "improve", "repair_objective", "improve_mode", "repair_budget")
+                 "improve", "repair_objective", "improve_mode", "repair_budget", "sim_capacity_cap")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; improve:
 # workflow/specs/repair-improvement.md, Task 3; repair_objective: stessa spec, Task 7; improve_mode e repair_budget:
-# workflow/specs/improvement-neighbourhoods.md, N8)
+# workflow/specs/improvement-neighbourhoods.md, N8; sim_capacity_cap: workflow/specs/option-capacity-weights.md, P3)
 DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "improve": False, "repair_objective": True, "improve_mode": "zone",
-                       "repair_budget": None}
+                       "repair_budget": None, "sim_capacity_cap": False}
 
 GLOBAL_COLUMNS = ("global_status", "global_n_resolutions", "global_model_time", "global_resolution_time", "global_time",
                   "global_infeasible_time", "global_model_times", "global_resolution_times",
@@ -85,6 +85,8 @@ class MCPA_Instance_Settings:
     improve_mode: str = "zone"
     # budget del ciclo del repair in secondi (N1 della stessa spec); None = nessun limite complessivo
     repair_budget: float | None = None
+    # tetto di capacità sui pesi dei cammini nella similarità (workflow/specs/option-capacity-weights.md)
+    sim_capacity_cap: bool = False
 
     def instance_dict(self) -> dict:
         return {key: value for key, value in asdict(self).items() if key not in METHOD_FIELDS}
@@ -123,6 +125,7 @@ class MCPA_Instance_Settings:
             partitioner=self.partitioner,
             family=self.family,
             family_params=self.family_params,
+            sim_capacity_cap=self.sim_capacity_cap,
         )
 
 
@@ -176,9 +179,10 @@ def _refresh_footprints(env: MCPA_Environment, od_ids) -> None:
     # da lei dipendono similarità, pesi delle risorse e indicatori di congestione
     ids = {int(i) for i in od_ids}
     weighting, beta = env.sim_method
+    capacities = env.option_capacities()
     for od in env.elements:
         if od.id in ids:
-            od.build_visits_count(weighting, beta, env.grid_side)
+            od.build_visits_count(weighting, beta, env.grid_side, capacities)
 
 
 def _check_feasibility(env: MCPA_Environment) -> tuple[int, int]:
@@ -506,6 +510,9 @@ class MCPA_Runner:
             "n_paths_heuristic": sum(len(od.all_paths) for od in env.elements),
             "min_cluster_similarity_index": min(env.cluster_similarity_indexes) if env.cluster_similarity_indexes else None,
         }
+        # tetto di capacità sui pesi (P7 di workflow/specs/option-capacity-weights.md): coppie con i pesi cambiati e
+        # coppie che non ci stanno nemmeno da sole (atteso 0); 0 e 0 con il tetto spento
+        cols["n_capped_entities"], cols["n_capacity_unfit_entities"] = env.capacity_cap_counts()
         cols.update({name: getattr(env, name) for name in INDICATORS})
         return cols
 

@@ -46,7 +46,8 @@ class MCPA_Environment(General_Environment):
         capacity_delta: int = 0,
         partitioner: str = "nj",
         family: str = "quadrants",
-        family_params: dict | None = None
+        family_params: dict | None = None,
+        sim_capacity_cap: bool = False
     ):
         super().__init__(grid_side, max_cluster_size, n_quadrants, n_pairs_per_quadrant, resources_capacity, offset, k,
                          reproducibility_flag, remove_rnd_nodes_flag, remove_percentage, seed, sim_method, resource_weights, instance_file,
@@ -56,6 +57,8 @@ class MCPA_Environment(General_Environment):
         self.demand_min = demand_min          # agenti per coppia OD estratti uniformemente in [demand_min, demand_max]
         self.demand_max = demand_max
         self.capacity_delta = capacity_delta  # capacità dei nodi (non estremi OD) uniforme in [cap - delta, cap + delta]
+        # tetto di capacità sui pesi dei cammini (workflow/specs/option-capacity-weights.md); False = pesi come prima
+        self.sim_capacity_cap = sim_capacity_cap
 
         self._set_environment()
 
@@ -76,7 +79,7 @@ class MCPA_Environment(General_Environment):
         with mp.Pool(
             processes=mp.cpu_count(),
             initializer=init_mcpa,
-            initargs=(self.G, self.k, self.sim_method, self.grid_side),
+            initargs=(self.G, self.k, self.sim_method, self.grid_side, self.option_capacities()),
         ) as pool:
             results = pool.map(compute_paths_for_pairs, tasks)
 
@@ -198,6 +201,11 @@ class MCPA_Environment(General_Environment):
 
     # ----- risorse delle impronte (OD_Pair.build_visits_count): numeri interi t * grid_side² + i * grid_side + j -----
 
+    def option_capacities(self) -> list[float] | None:
+        """Capacità dei nodi da passare a OD_Pair.build_visits_count: None se il tetto sui pesi è spento."""
+        return self._node_capacities() if self.sim_capacity_cap else None
+
+
     def _node_capacities(self) -> list[float]:
         """Capacità di ogni nodo della griglia nell'ordine i * grid_side + j: la risorsa r usa il nodo r % grid_side²."""
         nodes = self.G.nodes
@@ -311,10 +319,11 @@ class MCPA_Environment(General_Environment):
         """Forse l'operazione sotto si può fare anche in parallelo"""
 
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
+        capacities = self.option_capacities()
         for od in self.elements:
             od.T = len(od.k_shortest_paths[-1]) # funziona se i path sono ordinati dal più corto al più lungo
             od.delay_shortest_paths(od.T)  # popola all_paths
-            od.build_visits_count(weighting, beta, self.grid_side)
+            od.build_visits_count(weighting, beta, self.grid_side, capacities)
         self.agents = [a for od in self.elements for a in od.agents]
 
         # Da continuare...

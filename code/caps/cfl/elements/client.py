@@ -1,6 +1,7 @@
 import math
 from caps.cfl.elements.facility import Facility
 from utils import parallel
+from caps.general.option_weights import cap_weights_indivisible, cap_weights_single_resource, CAPPED
 
 
 # facility tenute in memoria per ogni cliente (le più vicine), con la loro distanza: vedi Facility_Finder.assign
@@ -30,6 +31,8 @@ class Client:
         self.shipment_by_facility: dict[int, int] = {}
         self.distances_to_facilities: dict[int, float] = {}
         self.option_weights = {}
+        # esito del tetto di capacità sui pesi (caps/general/option_weights.py): None se il tetto è spento
+        self.capacity_status: str | None = None
 
 
     def add_facility(self) -> None:
@@ -46,7 +49,8 @@ class Client:
         c_min = min(costs)
         return sum(c - c_min for c in costs) / len(costs)
 
-    def build_option_weights(self, weighting: str, beta: float | None, cost_unit: float = 1.0):
+    def build_option_weights(self, weighting: str, beta: float | None, cost_unit: float = 1.0,
+                             cap_mode: str | None = None):
         raw_weights = {}
         min_dist = min((self.distances_to_facilities[f.id] for f in self.k_facilities), default=0)
 
@@ -57,6 +61,9 @@ class Client:
         # modo che il costo in più medio sia quello delle istanze generate. Non tocca modelli né costi dei risultati.
         # "exponential", "inverse" (metodo precedente, resta per leggere i run vecchi): la distanza in più è divisa per la distanza
         # in più media tra le candidate del cliente (con candidate tutte equidistanti la scala è 0 e i pesi diventano uniformi)
+        # cap_mode (tetto di capacità, workflow/specs/option-capacity-weights.md): None = pesi come prima; "indivisible"
+        # (SS-CFL) = peso 0 alle facility con capacità < domanda; "divisible" (MS-CFL) = al più capacità / domanda per
+        # facility, il resto alle altre in proporzione ai pesi (una facility = una risorsa)
         extra = [self.distances_to_facilities[f.id] - min_dist for f in self.k_facilities]
         if weighting == "exponential_unscaled":
             if not cost_unit > 0:
@@ -81,6 +88,20 @@ class Client:
 
         total_weight = sum(raw_weights.values())
         self.option_weights = {f_id: w / total_weight for f_id, w in raw_weights.items()}
+
+        if cap_mode is None:
+            self.capacity_status = None
+            return
+        weights = list(self.option_weights.values())
+        caps = [float(f.capacity) for f in self.k_facilities]
+        if cap_mode == "indivisible":
+            pi, self.capacity_status = cap_weights_indivisible(weights, float(self.demand), caps)
+        elif cap_mode == "divisible":
+            pi, self.capacity_status = cap_weights_single_resource(weights, float(self.demand), caps)
+        else:
+            raise ValueError(f"cap_mode '{cap_mode}' non supportato")
+        if self.capacity_status == CAPPED:
+            self.option_weights = dict(zip(self.option_weights, pi))
 
 
 

@@ -44,13 +44,14 @@ INDICATORS = [
 # impostazioni del metodo: non cambiano l'istanza né il modello globale, quindi più run possono condividere lo stesso globale
 METHOD_FIELDS = ("max_cluster_size", "partitioner", "sim_weighting", "sim_beta", "resource_weights", "repair_mode",
                  "sim_activation_lambda", "sim_activation_h", "improve", "repair_objective", "improve_mode",
-                 "repair_budget")
+                 "repair_budget", "sim_capacity_cap")
 # campi di metodo aggiunti dopo le prime campagne: con il valore di default non entrano nell'id del run, così gli id
 # dei run già fatti non cambiano (repair_mode: workflow/specs/repair-components.md, Task 2; sim_activation_*:
 # workflow/specs/similarity-activation.md, Task 1; improve: workflow/specs/repair-improvement.md, Task 3;
-# repair_objective: stessa spec, Task 7; improve_mode e repair_budget: workflow/specs/improvement-neighbourhoods.md, N8)
+# repair_objective: stessa spec, Task 7; improve_mode e repair_budget: workflow/specs/improvement-neighbourhoods.md, N8;
+# sim_capacity_cap: workflow/specs/option-capacity-weights.md, P3)
 DEFAULT_ONLY_FIELDS = {"repair_mode": "global", "sim_activation_lambda": 0.0, "sim_activation_h": "linear", "improve": False,
-                       "repair_objective": True, "improve_mode": "zone", "repair_budget": None}
+                       "repair_objective": True, "improve_mode": "zone", "repair_budget": None, "sim_capacity_cap": False}
 # campi d'istanza aggiunti per le istanze di letteratura (workflow/specs/literature-instances.md, Task 3): vuoti nelle
 # istanze generate, dove non entrano né nell'id dell'istanza né in quello del run (gli id già fatti non cambiano)
 LITERATURE_FIELDS = ("instance_file", "instance_format", "instance_set")
@@ -109,6 +110,8 @@ class CFL_Instance_Settings:
     improve_mode: str = "zone"
     # budget del ciclo del repair in secondi (N1 della stessa spec); None = nessun limite complessivo
     repair_budget: float | None = None
+    # tetto di capacità sui pesi delle opzioni nella similarità (workflow/specs/option-capacity-weights.md)
+    sim_capacity_cap: bool = False
     # istanze di letteratura (family = "literature", workflow/specs/literature-instances.md): file relativo a code/ con
     # "/", formato del lettore ("orlib" o "tbed") e nome dell'insieme (es. "orlib", "holmberg", "yang", "tbed1",
     # "testbedC"); i campi della griglia e del generatore non si usano. Si costruiscono con literature_settings
@@ -180,6 +183,8 @@ class CFL_Instance_Settings:
                 family=self.family,
                 sim_activation_lambda=self.sim_activation_lambda,
                 sim_activation_h=self.sim_activation_h,
+                indivisible_demand=self.variant == "ss",
+                sim_capacity_cap=self.sim_capacity_cap,
             )
         return CFL_Environment(
             grid_side=self.grid_side,
@@ -206,6 +211,8 @@ class CFL_Instance_Settings:
             capacity_range=self.capacity_range,
             sim_activation_lambda=self.sim_activation_lambda,
             sim_activation_h=self.sim_activation_h,
+            indivisible_demand=self.variant == "ss",
+            sim_capacity_cap=self.sim_capacity_cap,
         )
 
 
@@ -291,9 +298,10 @@ def _refresh_option_weights(env: CFL_Environment, client_ids) -> None:
     # da loro dipendono similarità, pesi delle risorse e indicatori di congestione
     ids = {int(i) for i in client_ids}
     weighting, beta = env.sim_method
+    cap_mode = env.option_cap_mode()
     for c in env.elements:
         if c.id in ids:
-            c.build_option_weights(weighting, beta, env.cost_unit)
+            c.build_option_weights(weighting, beta, env.cost_unit, cap_mode)
 
 
 def _check_feasibility(env: CFL_Environment, variant: str) -> dict:
@@ -629,6 +637,9 @@ class CFL_Runner:
             "n_options_heuristic": sum(len(c.k_facilities) for c in env.elements),
             "min_cluster_similarity_index": min(env.cluster_similarity_indexes) if env.cluster_similarity_indexes else None,
         }
+        # tetto di capacità sui pesi (P7 di workflow/specs/option-capacity-weights.md): clienti con i pesi cambiati e
+        # clienti che non ci stanno nemmeno da soli (atteso 0); 0 e 0 con il tetto spento
+        cols["n_capped_entities"], cols["n_capacity_unfit_entities"] = env.capacity_cap_counts()
         cols.update({name: getattr(env, name) for name in INDICATORS})
         return cols
 

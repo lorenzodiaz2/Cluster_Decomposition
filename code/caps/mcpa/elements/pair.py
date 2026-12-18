@@ -2,6 +2,7 @@ import math
 from caps.mcpa.elements.agent import Agent
 from caps.mcpa.elements.shortest_paths import Path_Finder
 import utils.parallel as parallel
+from caps.general.option_weights import cap_weights_shared_resources, CAPPED
 
 # cammino nel tempo: tupla di nodi della griglia, uno per istante (la posizione t è il nodo occupato al tempo t)
 Path = tuple
@@ -17,17 +18,20 @@ class OD_Pair:
         self.agents: list[Agent] = agents
         self.T = 0
         self.visit_counts: dict[int, float] | None = None
+        # esito del tetto di capacità sui pesi (caps/general/option_weights.py): None se il tetto è spento
+        self.capacity_status: str | None = None
 
     def __str__(self) -> str:
         return f"id = {self.id}    {self.src} , {self.dst}    ->    {len(self.agents)} agents,    {len(self.k_shortest_paths)} shortest paths"
 
 
-    def compute_k_shortest_paths(self, finder: Path_Finder, k: int, sim_method, grid_side: int) -> None:
+    def compute_k_shortest_paths(self, finder: Path_Finder, k: int, sim_method, grid_side: int,
+                                 capacities: list[float] | None = None) -> None:
         self.k_shortest_paths = [tuple(p) for p in finder.k_shortest_paths(self.src, self.dst, k)]
         self.T = len(self.k_shortest_paths[-1]) ###########################
         self.delay_shortest_paths(self.T)
         weighting, beta = sim_method
-        self.build_visits_count(weighting, beta, grid_side)      ############################
+        self.build_visits_count(weighting, beta, grid_side, capacities)      ############################
 
 
     def delay_shortest_paths(self, T: int) -> None:
@@ -37,10 +41,13 @@ class OD_Pair:
             self.all_paths += [(self.src,) * tau + path for tau in range(1, T - len(path) + 2)]
 
 
-    def build_visits_count(self, weighting: str, beta: float | None, grid_side: int):
+    def build_visits_count(self, weighting: str, beta: float | None, grid_side: int,
+                           capacities: list[float] | None = None):
         """
         Impronta della coppia: {risorsa: somma dei pesi delle opzioni che la usano}. La risorsa (nodo (i, j), tempo t) è il
         numero intero t * grid_side² + i * grid_side + j.
+        capacities (tetto di capacità, workflow/specs/option-capacity-weights.md): capacità piena di ogni nodo nell'ordine
+        i * grid_side + j, oppure None (tetto spento, pesi come prima).
         """
         paths = self.all_paths
 
@@ -73,7 +80,55 @@ class OD_Pair:
                 sig[r] = sig.get(r, 0.0) + w_norm
                 first += n_nodes
 
+        if capacities is not None:
+            sig = self._capped_footprint(sig, paths, raw_weights, total_weight, grid_side, capacities)
+        else:
+            self.capacity_status = None
         self.visit_counts = sig
+
+
+    def _capped_footprint(self, sig: dict[int, float], paths, raw_weights, total_weight, grid_side: int,
+                          capacities: list[float]) -> dict[int, float]:
+        """
+        Tetto di capacità sui pesi dei cammini (P1-P2 della spec): l'impronta sig dà già la quota attesa della coppia su ogni
+        risorsa, quindi basta un passaggio su sig per sapere se qualche tetto è superato; solo allora si correggono i pesi
+        e si ricostruisce l'impronta. Le risorse che possono limitare sono i nodi con capacità < domanda.
+        """
+        b = len(self.agents)
+        n_nodes = grid_side * grid_side
+        if all(b * a <= capacities[r % n_nodes] + 1e-9 for r, a in sig.items()):
+            self.capacity_status = "unchanged"
+            return sig
+
+        weights = [w / total_weight for w in raw_weights]
+        option_resources = []
+        capacity = {}
+        for path in paths:
+            rs = []
+            first = 0
+            for i, j in path:
+                node = i * grid_side + j
+                c = capacities[node]
+                if c < b:
+                    r = first + node
+                    rs.append(r)
+                    capacity[r] = c
+                first += n_nodes
+            option_resources.append(rs)
+
+        pi, status = cap_weights_shared_resources(weights, b, option_resources, capacity)
+        self.capacity_status = status
+        if status != CAPPED:
+            return sig
+
+        capped = {}
+        for path, w in zip(paths, pi):
+            first = 0
+            for i, j in path:
+                r = first + i * grid_side + j
+                capped[r] = capped.get(r, 0.0) + w
+                first += n_nodes
+        return capped
 
 
     @staticmethod

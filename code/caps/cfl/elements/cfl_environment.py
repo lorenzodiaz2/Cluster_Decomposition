@@ -48,7 +48,9 @@ class CFL_Environment(General_Environment):
         capacity_range: tuple[float, float] = (10, 160),
         sim_activation_lambda: float = 0.0,
         sim_activation_h: str = "linear",
-        instance_format: str | None = None
+        instance_format: str | None = None,
+        sim_capacity_cap: bool = False,
+        indivisible_demand: bool = False
     ):
         super().__init__(grid_side, max_cluster_size, n_quadrants, n_clients_per_quadrant, resources_capacities, offset, k,
                          reproducibility_flag, remove_rnd_nodes_flag, remove_percentage, seed, sim_method, resource_weights, instance_file,
@@ -86,6 +88,11 @@ class CFL_Environment(General_Environment):
             raise ValueError(f"sim_activation_h '{sim_activation_h}' non supportato (solo 'linear')")
         self.sim_activation_lambda = sim_activation_lambda
         self.sim_activation_h = sim_activation_h
+
+        # tetto di capacità sui pesi delle opzioni (workflow/specs/option-capacity-weights.md): False = pesi come prima;
+        # indivisible_demand = True per il SS-CFL (un cliente servito per intero da una facility), False per l'MS-CFL
+        self.sim_capacity_cap = sim_capacity_cap
+        self.indivisible_demand = indivisible_demand
 
         # unità dei costi nella similarità (L10): 1 per le istanze generate, calcolata alla lettura per quelle da file
         self.cost_unit = 1.0
@@ -142,7 +149,7 @@ class CFL_Environment(General_Environment):
         self.mean_extra_cost = self._mean_extra_cost()
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
         for client in self.elements:
-            client.build_option_weights(weighting, beta, self.cost_unit)
+            client.build_option_weights(weighting, beta, self.cost_unit, self.option_cap_mode())
 
 
     def _make_client(self, quadrant: Quadrant, id_client: int) -> Client:
@@ -221,6 +228,13 @@ class CFL_Environment(General_Environment):
 
         self._merge(clusters, lambda c1, c2: len(c1.elements) + len(c2.elements))
         self.clusters = sorted(clusters, key=lambda cl: cl.id)
+
+    def option_cap_mode(self) -> str | None:
+        """Modo del tetto di capacità da passare a Client.build_option_weights: None se il tetto è spento."""
+        if not self.sim_capacity_cap:
+            return None
+        return "indivisible" if self.indivisible_demand else "divisible"
+
 
     def _compute_resource_weights(self) -> dict[int, float]:
         weights = {}
@@ -416,4 +430,4 @@ class CFL_Environment(General_Environment):
 
         weighting, beta = self.sim_method if self.sim_method else ("uniform", None)
         for client in self.elements:
-            client.build_option_weights(weighting, beta, self.cost_unit)
+            client.build_option_weights(weighting, beta, self.cost_unit, self.option_cap_mode())

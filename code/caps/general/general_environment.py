@@ -239,6 +239,15 @@ class General_Environment(ABC):
         return S
 
 
+    def capacity_cap_counts(self) -> tuple[int, int]:
+        """
+        Tetto di capacità sui pesi delle opzioni (workflow/specs/option-capacity-weights.md, P7): (entità con i pesi cambiati,
+        entità che non ci stanno nemmeno da sole nelle loro opzioni: protezione P6, atteso 0). Con il tetto spento (0, 0).
+        """
+        statuses = [getattr(el, "capacity_status", None) for el in self.elements]
+        return statuses.count("capped"), statuses.count("unfit")
+
+
     def compute_clusters(
         self,
         sim_fn: Callable,
