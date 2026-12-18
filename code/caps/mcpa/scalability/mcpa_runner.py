@@ -19,6 +19,7 @@ from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS, FIXED_WINDOW_MODES
 from caps.general.improvement import IMPROVE_COLUMNS
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS
+from caps.general.regime import Regime_Mixin
 from caps.general.window import WINDOW_COLUMNS
 from utils import implementation
 
@@ -202,7 +203,10 @@ def _check_feasibility(env: MCPA_Environment) -> tuple[int, int]:
 def _git_version() -> str | None:
     try:
         commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
-        dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], text=True, stderr=subprocess.DEVNULL).strip()
+        # i risultati non contano: results.jsonl e machine.json committati e poi riscritti da un lotto ripreso non
+        # rendono "sporco" il codice (revisione del code-reviewer del 18/12/2026)
+        dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no", "--", ":(top)",
+                                         ":(top,exclude)code/results"], text=True, stderr=subprocess.DEVNULL).strip()
         return commit + ("-dirty" if dirty else "")
     except Exception:
         return None
@@ -244,7 +248,7 @@ def load_run(out_dir: str, run_id: str) -> MCPA_Environment:
     return env
 
 
-class MCPA_Runner:
+class MCPA_Runner(Regime_Mixin):
     def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True,
                  nb_max_size: float | None = None, nb_target_time: float | None = None):
         # nb_max_size (M*) e nb_target_time (t*): servono ai run con improve_mode = "neighbourhood" (t* anche "window",
@@ -340,56 +344,7 @@ class MCPA_Runner:
                 row["global_reference"] = reference["id"]
                 incumbent_rows = self._reference_incumbents(reference["id"])
 
-            T_before_clusters = {od.id: od.T for od in env.elements}
-            env.solve_clusters()
-            row.update(self._clustering_columns(env))
-            cluster_rows = self._cluster_rows(run_id, env)
-
-            critical_resources, repair_solver = None, None
-            if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
-                # option_weighting: pesi π delle opzioni dello score del repair elastico, come nella similarità (con gli
-                # altri repair non viene usato)
-                critical_resources = MCPA_Critical_Resources(env.G, env.elements, option_weighting=env.sim_method)
-                if settings.improve and settings.repair_mode not in ("global", "elastic"):
-                    raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
-                if not settings.improve and not settings.repair_objective:
-                    raise ValueError("repair_objective vale solo con il passo di miglioramento")
-                if settings.improve_mode != "zone" and not settings.improve:
-                    raise ValueError("improve_mode vale solo con il passo di miglioramento")
-                if not critical_resources.is_initially_feasible:
-                    if settings.repair_mode == "components":   # workflow/specs/repair-components.md
-                        cr = critical_resources
-                        repair_solver = Component_Repair(cr, lambda entities: MCPA_Heuristic_Solver(
-                            env.G, env.elements, cr, scope=entities, initial_release=False))
-                    elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md
-                        # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
-                        # repair_budget, improve_mode: workflow/specs/improvement-neighbourhoods.md
-                        repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources,
-                                                              repair_mode=settings.repair_mode, improve=settings.improve,
-                                                              repair_objective=settings.repair_objective,
-                                                              repair_budget=settings.repair_budget,
-                                                              improve_mode=settings.improve_mode,
-                                                              nb_max_size=self.nb_max_size,
-                                                              nb_target_time=self.nb_target_time)
-                    else:
-                        raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
-                    repair_solver.solve()
-                # soluzione unita già ammissibile: niente passo nel CPA (I4: senza costi di attivazione la zona è vuota,
-                # e la soluzione unita è già ottima)
-
-            row["T_extended_by_clusters"] = _changed_horizons(env, T_before_clusters)
-            row.update(self._heuristic_columns(env, critical_resources, repair_solver))
-            # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
-            # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona. Passo a finestre: solo t* (W5)
-            # finestre fisse: solo M* (revisione del 16/12/2026)
-            nb_run = settings.improve and settings.improve_mode in ("neighbourhood",) + FIXED_WINDOW_MODES
-            row["nb_max_size"] = self.nb_max_size if nb_run else None
-            row["nb_target_time"] = (self.nb_target_time if settings.improve
-                                     and settings.improve_mode in ("neighbourhood", "window") else None)
-            if settings.improve and critical_resources is not None and critical_resources.is_initially_feasible:
-                # soluzione unita già ammissibile: nel CPA il passo non costruisce nessun modello (I4, R^sh vuoto);
-                # improve_ran = False come nel CFL quando la zona è vuota
-                row["improve_ran"] = False
+            self._run_heuristic(env, settings, row, run_id, cluster_rows)
             row.update(self._comparison_columns(row, incumbent_rows))
 
         except Exception:
@@ -418,6 +373,66 @@ class MCPA_Runner:
         return run_id
 
 
+    def _run_heuristic(self, env: MCPA_Environment, settings: MCPA_Instance_Settings, row: dict, run_id: str,
+                       cluster_rows: list[dict]) -> None:
+        """
+        Euristica sull'istanza env (opzioni già fissate dal modello completo): partizione, cluster, repair e passo. Scrive
+        in row le colonne di clustering ed euristica (T_extended_by_clusters compreso) e aggiunge a cluster_rows le righe
+        dei cluster (subito dopo la partizione, come prima: restano anche se il repair fallisce con un errore).
+        Usata da run() e dal flusso D10 (caps/general/regime.py).
+        """
+        T_before_clusters = {od.id: od.T for od in env.elements}
+        env.solve_clusters()
+        row.update(self._clustering_columns(env))
+        cluster_rows.extend(self._cluster_rows(run_id, env))
+
+        critical_resources, repair_solver = None, None
+        if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
+            # option_weighting: pesi π delle opzioni dello score del repair elastico, come nella similarità (con gli
+            # altri repair non viene usato)
+            critical_resources = MCPA_Critical_Resources(env.G, env.elements, option_weighting=env.sim_method)
+            if settings.improve and settings.repair_mode not in ("global", "elastic"):
+                raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
+            if not settings.improve and not settings.repair_objective:
+                raise ValueError("repair_objective vale solo con il passo di miglioramento")
+            if settings.improve_mode != "zone" and not settings.improve:
+                raise ValueError("improve_mode vale solo con il passo di miglioramento")
+            if not critical_resources.is_initially_feasible:
+                if settings.repair_mode == "components":   # workflow/specs/repair-components.md
+                    cr = critical_resources
+                    repair_solver = Component_Repair(cr, lambda entities: MCPA_Heuristic_Solver(
+                        env.G, env.elements, cr, scope=entities, initial_release=False))
+                elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md
+                    # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
+                    # repair_budget, improve_mode: workflow/specs/improvement-neighbourhoods.md
+                    repair_solver = MCPA_Heuristic_Solver(env.G, env.elements, critical_resources,
+                                                          repair_mode=settings.repair_mode, improve=settings.improve,
+                                                          repair_objective=settings.repair_objective,
+                                                          repair_budget=settings.repair_budget,
+                                                          improve_mode=settings.improve_mode,
+                                                          nb_max_size=self.nb_max_size,
+                                                          nb_target_time=self.nb_target_time)
+                else:
+                    raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
+                repair_solver.solve()
+            # soluzione unita già ammissibile: niente passo nel CPA (I4: senza costi di attivazione la zona è vuota,
+            # e la soluzione unita è già ottima)
+
+        row["T_extended_by_clusters"] = _changed_horizons(env, T_before_clusters)
+        row.update(self._heuristic_columns(env, critical_resources, repair_solver))
+        # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
+        # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona. Passo a finestre: solo t* (W5)
+        # finestre fisse: solo M* (revisione del 16/12/2026)
+        nb_run = settings.improve and settings.improve_mode in ("neighbourhood",) + FIXED_WINDOW_MODES
+        row["nb_max_size"] = self.nb_max_size if nb_run else None
+        row["nb_target_time"] = (self.nb_target_time if settings.improve
+                                 and settings.improve_mode in ("neighbourhood", "window") else None)
+        if settings.improve and critical_resources is not None and critical_resources.is_initially_feasible:
+            # soluzione unita già ammissibile: nel CPA il passo non costruisce nessun modello (I4, R^sh vuoto);
+            # improve_ran = False come nel CFL quando la zona è vuota
+            row["improve_ran"] = False
+
+
     @staticmethod
     def _summary_line(settings: MCPA_Instance_Settings, row: dict, run_global: bool, label: str) -> str:
         # una riga per run, stampata alla FINE del run: i tempi sono quelli del run appena concluso
@@ -438,6 +453,39 @@ class MCPA_Runner:
         return (f"{datetime.now():%d-%m-%Y %H:%M:%S}  {prefix}q={settings.n_quadrants} off={settings.offset} "
                 f"cap={settings.resources_capacity} pairs={settings.n_pairs_per_quadrant} agents={row.get('n_agents', '-')} "
                 f"M={settings.max_cluster_size} part={settings.partitioner}  |  {global_part}  |  {heur_part}{error}")
+
+
+    # ------------------------------------------------------------------ agganci del flusso D10 (caps/general/regime.py)
+
+    EXTENSION_KEY = "T_extended_by_clusters"
+
+    @staticmethod
+    def _options(env: MCPA_Environment) -> dict[int, int]:
+        return {od.id: od.T for od in env.elements}
+
+    @staticmethod
+    def _changed_options(env: MCPA_Environment, reference: dict[int, int]) -> dict[int, int]:
+        return _changed_horizons(env, reference)
+
+    @staticmethod
+    def _make_env(settings: MCPA_Instance_Settings, options: dict[int, int] | None = None) -> MCPA_Environment:
+        # istanza generata; con options, orizzonti estesi come in load_instance (impronte ricalcolate)
+        env = settings.make_environment()
+        if options:
+            initial = {od.id: od.T for od in env.elements}
+            _apply_horizons(env, {i: T for i, T in options.items() if T != initial[i]}, refresh_footprints=True)
+        return env
+
+    @staticmethod
+    def _refresh_options(env: MCPA_Environment, ids) -> None:
+        _refresh_footprints(env, ids)
+
+    @staticmethod
+    def _full_solver(env: MCPA_Environment, settings: MCPA_Instance_Settings) -> MCPA_Heuristic_Solver:
+        return MCPA_Heuristic_Solver(env.G, env.elements)
+
+    def _full_columns(self, env: MCPA_Environment, solver: MCPA_Heuristic_Solver) -> dict:
+        return self._global_columns(solver)
 
 
     def _reference_incumbents(self, reference_id: str) -> list[dict]:

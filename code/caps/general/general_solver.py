@@ -73,6 +73,8 @@ class General_Solver(ABC):
         self.output_flag = 1 if verbose else 0
         self.gap = None
         self.incumbent = Incumbent()
+        # SolutionLimit di Gurobi; None = nessun limite. Lo usa solo la fase 0 del flusso D10 (probe_options)
+        self.solution_limit = None
 
         # repair elastico (workflow/specs/repair-elastic.md): con "global" il repair alza la tolleranza come sempre, con
         # "elastic" dopo un repair model infeasible risolve il modello elastico e rilascia solo dove serve
@@ -182,6 +184,52 @@ class General_Solver(ABC):
             self._deactivate_unused()
         if self.improve and self.status == "OPTIMAL":
             self.run_improvement()
+
+
+    # ------------------------------------------------------------------ flusso D10 (Task 11 di workflow/specs/scale-test.md)
+
+    def _optimize_without_solution_ok(self):
+        """
+        _optimize_model che accetta un modello fermato senza soluzioni: lì Gurobi non dà MIPGap e _optimize_model
+        solleverebbe un errore dopo aver registrato tempi e stato. Gli altri errori passano.
+        """
+        try:
+            self._optimize_model()
+        except gp.GurobiError:
+            if self.m.SolCount > 0 or self.m.Status not in (GRB.TIME_LIMIT, GRB.INTERRUPTED):
+                raise
+            self.gap = None
+
+    def probe_options(self, time_limit: float) -> str:
+        """
+        Fase 0 di D10, solo per il modello completo: fissa le opzioni dell'istanza. Ogni tentativo ha time_limit secondi
+        e si ferma alla prima soluzione (SolutionLimit = 1); se il modello è dimostrato infeasible le opzioni si estendono
+        come in solve() e si riprova. Stato finale: SOLUTION_LIMIT o OPTIMAL (ammissibile), INFEASIBLE (opzioni
+        esaurite), TIME_LIMIT (non deciso). Non assegna soluzioni agli elementi.
+        """
+        if self.critical_resources:
+            raise ValueError("probe_options vale solo per il modello completo")
+        self.time_limit = time_limit
+        self.solution_limit = 1
+        self._set_model()
+        self._optimize_without_solution_ok()
+        while self.status == "INFEASIBLE" and self._handle_infeasibility():
+            self._set_model()
+            self._optimize_without_solution_ok()
+        return self.status
+
+    def solve_within(self, total_time: float) -> str:
+        """
+        Fase 2 di D10, solo per il modello completo: un solo modello, con costruzione + risoluzione = total_time (time
+        limit di risoluzione = total_time meno la costruzione). Nessuna estensione delle opzioni: se il modello è
+        infeasible lo stato resta INFEASIBLE e decide il chiamante. Non assegna soluzioni agli elementi.
+        """
+        if self.critical_resources:
+            raise ValueError("solve_within vale solo per il modello completo")
+        self._set_model()
+        self.time_limit = max(0.0, total_time - self.model_times[-1])
+        self._optimize_without_solution_ok()
+        return self.status
 
 
     def release_model(self) -> None:
@@ -583,6 +631,8 @@ class General_Solver(ABC):
     def _optimize_model(self):
         start = time.perf_counter()
         self.m.Params.TimeLimit = self._model_time_limit()
+        if self.solution_limit is not None:
+            self.m.Params.SolutionLimit = self.solution_limit
         callback = partial(add_current_sol, incumbent_obj=self.incumbent)
         n_before = len(self.incumbent.times)
         self.m._start_time = time.perf_counter()
@@ -598,6 +648,7 @@ class General_Solver(ABC):
             GRB.INFEASIBLE: "INFEASIBLE",
             GRB.INTERRUPTED: "INTERRUPTED",
             GRB.SUBOPTIMAL: "SUBOPTIMAL",
+            GRB.SOLUTION_LIMIT: "SOLUTION_LIMIT",
         }
         self.status = status_map.get(self.m.Status, str(self.m.Status))
         self.gap = self.m.MIPGap if self.status != "INFEASIBLE" else None

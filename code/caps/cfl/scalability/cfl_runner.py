@@ -22,6 +22,7 @@ from caps.general.component_repair import Component_Repair
 from caps.general.general_solver import ELASTIC_COLUMNS, FIXED_WINDOW_MODES
 from caps.general.improvement import IMPROVE_COLUMNS
 from caps.general.neighbourhood import NEIGHBOURHOOD_COLUMNS
+from caps.general.regime import Regime_Mixin
 from caps.general.window import WINDOW_COLUMNS
 from utils import implementation
 
@@ -265,7 +266,10 @@ def load_results(out_dir: str) -> pd.DataFrame:
 def _git_version() -> str | None:
     try:
         commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
-        dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], text=True, stderr=subprocess.DEVNULL).strip()
+        # i risultati non contano: results.jsonl e machine.json committati e poi riscritti da un lotto ripreso non
+        # rendono "sporco" il codice (revisione del code-reviewer del 18/12/2026)
+        dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no", "--", ":(top)",
+                                         ":(top,exclude)code/results"], text=True, stderr=subprocess.DEVNULL).strip()
         return commit + ("-dirty" if dirty else "")
     except Exception:
         return None
@@ -361,7 +365,7 @@ def load_run(out_dir: str, run_id: str) -> CFL_Environment:
     return env
 
 
-class CFL_Runner:
+class CFL_Runner(Regime_Mixin):
     def __init__(self, out_dir: str, threads: int | None = None, verbose: bool = True,
                  nb_max_size: float | None = None, nb_target_time: float | None = None):
         # nb_max_size (M*) e nb_target_time (t*) della variante: servono ai run con improve_mode = "neighbourhood"
@@ -464,60 +468,7 @@ class CFL_Runner:
                 row["global_reference"] = reference["id"]
                 incumbent_rows = self._reference_incumbents(reference["id"])
 
-            k_before_clusters = {c.id: len(c.k_facilities) for c in env.elements}
-            env.solve_clusters(lambda e, cluster: Solver(e.G, cluster.elements, cluster.facilities))
-            row.update(self._clustering_columns(env))
-            cluster_rows = self._cluster_rows(run_id, env)
-
-            critical_resources, repair_solver, improve_solver = None, None, None
-            if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
-                critical_resources = Critical(env.elements, env.facilities)
-                if settings.improve and settings.repair_mode not in ("global", "elastic"):
-                    raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
-                if not settings.improve and not settings.repair_objective:
-                    raise ValueError("repair_objective vale solo con il passo di miglioramento")
-                if settings.improve_mode != "zone" and not settings.improve:
-                    raise ValueError("improve_mode vale solo con il passo di miglioramento")
-                nb = dict(improve_mode=settings.improve_mode, nb_max_size=self.nb_max_size,
-                          nb_target_time=self.nb_target_time)
-                # cluster di ogni cliente, per le facility condivise R^sh del passo di miglioramento (I3)
-                cluster_of = ({c.id: idx for idx, cluster in enumerate(env.clusters) for c in cluster.elements}
-                              if settings.improve else None)
-                if not critical_resources.is_initially_feasible:
-                    if settings.repair_mode == "components":   # workflow/specs/repair-components.md
-                        cr = critical_resources
-                        # solver d'appoggio (nessun rilascio) per chiudere le facility rimaste vuote dopo ogni rilascio,
-                        # come fa il repair attuale
-                        helper = Solver(env.G, env.elements, env.facilities, cr, initial_release=False)
-                        repair_solver = Component_Repair(cr, lambda entities: Solver(
-                            env.G, env.elements, env.facilities, cr, scope={c.id for c in entities}, initial_release=False),
-                            after_release=helper._close_empty_facilities)
-                    elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md (E8)
-                        # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
-                        # repair_budget, improve_mode: workflow/specs/improvement-neighbourhoods.md
-                        repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources,
-                                               repair_mode=settings.repair_mode, improve=settings.improve,
-                                               cluster_of=cluster_of, repair_objective=settings.repair_objective,
-                                               repair_budget=settings.repair_budget, **nb)
-                    else:
-                        raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
-                    repair_solver.solve()
-                elif settings.improve:
-                    # soluzione unita già ammissibile (I4): passo senza repair, che costruisce un modello solo se ci sono
-                    # facility condivise da più cluster (altrimenti la zona è vuota e la soluzione unita resta)
-                    improve_solver = Solver(env.G, env.elements, env.facilities, critical_resources, improve=True,
-                                            cluster_of=cluster_of, **nb)
-                    improve_solver.run_improvement()
-
-            row["k_extended_by_clusters"] = _changed_k(env, k_before_clusters)
-            row.update(self._heuristic_columns(env, settings.variant, critical_resources, repair_solver, improve_solver))
-            # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
-            # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona. Passo a finestre: solo t* (W5)
-            # finestre fisse: solo M* (revisione del 16/12/2026)
-            nb_run = settings.improve and settings.improve_mode in ("neighbourhood",) + FIXED_WINDOW_MODES
-            row["nb_max_size"] = self.nb_max_size if nb_run else None
-            row["nb_target_time"] = (self.nb_target_time if settings.improve
-                                     and settings.improve_mode in ("neighbourhood", "window") else None)
+            self._run_heuristic(env, settings, row, run_id, cluster_rows)
             row.update(self._comparison_columns(row, incumbent_rows))
 
         except Exception:
@@ -547,6 +498,105 @@ class CFL_Runner:
                   f"M={settings.max_cluster_size} part={settings.partitioner}  gap={row.get('gap')}  speedup={row.get('speedup')}"
                   f"{'  ERROR: ' + row['error'] if row['error'] else ''}")
         return run_id
+
+
+    def _run_heuristic(self, env: CFL_Environment, settings: CFL_Instance_Settings, row: dict, run_id: str,
+                       cluster_rows: list[dict]) -> None:
+        """
+        Euristica sull'istanza env (opzioni già fissate dal modello completo): partizione, cluster, repair e passo. Scrive
+        in row le colonne di clustering ed euristica (k_extended_by_clusters compreso) e aggiunge a cluster_rows le righe
+        dei cluster (subito dopo la partizione, come prima: restano anche se il repair fallisce con un errore).
+        Usata da run() e dal flusso D10 (caps/general/regime.py).
+        """
+        Solver, Critical = VARIANTS[settings.variant]
+        k_before_clusters = {c.id: len(c.k_facilities) for c in env.elements}
+        env.solve_clusters(lambda e, cluster: Solver(e.G, cluster.elements, cluster.facilities))
+        row.update(self._clustering_columns(env))
+        cluster_rows.extend(self._cluster_rows(run_id, env))
+
+        critical_resources, repair_solver, improve_solver = None, None, None
+        if all(hs.status == "OPTIMAL" for hs in env.clusters_solvers):
+            critical_resources = Critical(env.elements, env.facilities)
+            if settings.improve and settings.repair_mode not in ("global", "elastic"):
+                raise ValueError(f"il passo di miglioramento non è previsto con repair_mode '{settings.repair_mode}'")
+            if not settings.improve and not settings.repair_objective:
+                raise ValueError("repair_objective vale solo con il passo di miglioramento")
+            if settings.improve_mode != "zone" and not settings.improve:
+                raise ValueError("improve_mode vale solo con il passo di miglioramento")
+            nb = dict(improve_mode=settings.improve_mode, nb_max_size=self.nb_max_size,
+                      nb_target_time=self.nb_target_time)
+            # cluster di ogni cliente, per le facility condivise R^sh del passo di miglioramento (I3)
+            cluster_of = ({c.id: idx for idx, cluster in enumerate(env.clusters) for c in cluster.elements}
+                          if settings.improve else None)
+            if not critical_resources.is_initially_feasible:
+                if settings.repair_mode == "components":   # workflow/specs/repair-components.md
+                    cr = critical_resources
+                    # solver d'appoggio (nessun rilascio) per chiudere le facility rimaste vuote dopo ogni rilascio,
+                    # come fa il repair attuale
+                    helper = Solver(env.G, env.elements, env.facilities, cr, initial_release=False)
+                    repair_solver = Component_Repair(cr, lambda entities: Solver(
+                        env.G, env.elements, env.facilities, cr, scope={c.id for c in entities}, initial_release=False),
+                        after_release=helper._close_empty_facilities)
+                elif settings.repair_mode in ("global", "elastic"):   # elastic: workflow/specs/repair-elastic.md (E8)
+                    # improve: passo di miglioramento dopo un repair finito all'ottimo (workflow/specs/repair-improvement.md)
+                    # repair_budget, improve_mode: workflow/specs/improvement-neighbourhoods.md
+                    repair_solver = Solver(env.G, env.elements, env.facilities, critical_resources,
+                                           repair_mode=settings.repair_mode, improve=settings.improve,
+                                           cluster_of=cluster_of, repair_objective=settings.repair_objective,
+                                           repair_budget=settings.repair_budget, **nb)
+                else:
+                    raise ValueError(f"repair_mode '{settings.repair_mode}' non valido")
+                repair_solver.solve()
+            elif settings.improve:
+                # soluzione unita già ammissibile (I4): passo senza repair, che costruisce un modello solo se ci sono
+                # facility condivise da più cluster (altrimenti la zona è vuota e la soluzione unita resta)
+                improve_solver = Solver(env.G, env.elements, env.facilities, critical_resources, improve=True,
+                                        cluster_of=cluster_of, **nb)
+                improve_solver.run_improvement()
+
+        row["k_extended_by_clusters"] = _changed_k(env, k_before_clusters)
+        row.update(self._heuristic_columns(env, settings.variant, critical_resources, repair_solver, improve_solver))
+        # M* e t* del passo a vicinati (N5 di workflow/specs/improvement-neighbourhoods.md): nella riga, fuori dall'id
+        # (revisione del code-reviewer dell'11/12/2026); None con il passo a zona. Passo a finestre: solo t* (W5)
+        # finestre fisse: solo M* (revisione del 16/12/2026)
+        nb_run = settings.improve and settings.improve_mode in ("neighbourhood",) + FIXED_WINDOW_MODES
+        row["nb_max_size"] = self.nb_max_size if nb_run else None
+        row["nb_target_time"] = (self.nb_target_time if settings.improve
+                                 and settings.improve_mode in ("neighbourhood", "window") else None)
+
+
+    # ------------------------------------------------------------------ agganci del flusso D10 (caps/general/regime.py)
+
+    EXTENSION_KEY = "k_extended_by_clusters"
+
+    @staticmethod
+    def _options(env: CFL_Environment) -> dict[int, int]:
+        return {c.id: len(c.k_facilities) for c in env.elements}
+
+    @staticmethod
+    def _changed_options(env: CFL_Environment, reference: dict[int, int]) -> dict[int, int]:
+        return _changed_k(env, reference)
+
+    @staticmethod
+    def _make_env(settings: CFL_Instance_Settings, options: dict[int, int] | None = None) -> CFL_Environment:
+        # istanza generata; con options, facility candidate estese come in load_instance (pesi ricalcolati)
+        env = settings.make_environment()
+        if options:
+            initial = {c.id: len(c.k_facilities) for c in env.elements}
+            _apply_k(env, {i: k for i, k in options.items() if k != initial[i]}, refresh_option_weights=True)
+        return env
+
+    @staticmethod
+    def _refresh_options(env: CFL_Environment, ids) -> None:
+        _refresh_option_weights(env, ids)
+
+    @staticmethod
+    def _full_solver(env: CFL_Environment, settings: CFL_Instance_Settings):
+        Solver, _ = VARIANTS[settings.variant]
+        return Solver(env.G, env.elements, env.facilities)
+
+    def _full_columns(self, env: CFL_Environment, solver) -> dict:
+        return self._global_columns(env, solver)
 
 
     def _reference_incumbents(self, reference_id: str) -> list[dict]:

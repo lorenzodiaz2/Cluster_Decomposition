@@ -1,0 +1,208 @@
+"""
+Prova di scala a parità di tempo (Task 11 di workflow/specs/scale-test.md): sonda e campagna con il flusso D10
+(caps/general/regime.py): fase 0 per fissare le opzioni, euristica, modello completo da capo con max(t_H, 1800) s,
+costruzione compresa. Ogni run gira in un processo figlio; i run si alternano tra i problemi (CPA, SS-CFL, MS-CFL), così
+il regime di tutti e tre si vede presto. Rilanciando riprende dai run non ancora fatti.
+
+    python code/scale_regime.py --probe                          # sonda, primo passaggio (Task 11.5)
+    python code/scale_regime.py --probe --q cpa=100 ss=144       # secondo passaggio: solo le taglie date (Task 11.6)
+    python code/scale_regime.py                                  # campagna (Task 11.7), taglie in CAMPAIGN_Q
+    python code/scale_regime.py --problems cpa sd                # solo alcuni problemi
+
+Istanze: blocco base della campagna A di ogni problema (M*, k, capacità), offset estratti per linea di confine da un
+insieme (un insieme con un solo valore dà l'offset uniforme), griglia allargata con gli offset negativi (D8: blocchi
+sempre n0 x n0, come nello stress test). Metodo finale: average linkage con M* dentro le unioni, repair elastico senza
+obiettivo con budget 1800 s, passo a finestre fisse M*.
+"""
+import argparse
+import json
+import os
+from dataclasses import replace
+from itertools import zip_longest
+
+import main as cpa
+import main_cfl as cfl
+from caps.cfl.scalability.cfl_runner import CFL_Runner
+from caps.general.regime import BASE_TIME, PHASE0_TIME_LIMIT, run_regime_isolated
+from caps.mcpa.scalability.mcpa_runner import MCPA_Runner
+from stress_test import MACHINE, THREADS, check_license, save_machine_info
+from utils.grid_utils import blocks_per_side
+
+PROBLEMS = ("cpa", "ss", "sd")      # ordine dell'alternanza
+
+# insiemi di offset (decisione del leader del 18/12/2026); nel CFL nuovi offset, solo per questo task
+OFFSET_SETS = {
+    "cpa": [(-1,), (-1, 0), (-1, 0, 1), (-1, 0, 1, 2), (0,), (0, 1), (0, 1, 2), (1,), (1, 2), (2,)],
+    "cfl": [(-8,), (-8, -4), (-8, -4, 0), (-8, -4, 0, 4), (-4,), (-4, 0), (-4, 0, 4), (0,), (0, 4), (4,)],
+}
+
+# sonda (Task 11.5): taglie candidate, insieme più separato e {0}, un seed; taglie crescenti dentro ogni problema
+PROBE_Q = {"cpa": [81, 121, 169], "ss": [121, 169, 225], "sd": [49, 81, 121]}
+PROBE_SETS = {"cpa": [(-1,), (0,)], "cfl": [(-8,), (0,)]}
+PROBE_SEEDS = range(1)
+
+# campagna (Task 11.7): due taglie per problema, scelte dal leader dopo la sonda
+CAMPAIGN_Q = {"cpa": None, "ss": None, "sd": None}
+CAMPAIGN_SEEDS = range(3)
+
+NODEFILE_GB = cpa.SCALE_NODEFILE_GB     # come nei lotti di scala: oltre questa soglia i nodi dell'albero vanno su disco
+
+
+def out_dir(problem: str, probe: bool, root: str = "results") -> str:
+    base = os.path.join(root, "mcpa") if problem == "cpa" else os.path.join(root, "cfl", problem)
+    return os.path.join(base, f"scale_regime{'_probe' if probe else ''}_{MACHINE}")
+
+
+def m_star(problem: str) -> int:
+    return cpa.M_STAR if problem == "cpa" else cfl.M_STAR[problem]
+
+
+def offset_sets(problem: str, probe: bool) -> list[tuple[int, ...]]:
+    key = "cpa" if problem == "cpa" else "cfl"
+    return (PROBE_SETS if probe else OFFSET_SETS)[key]
+
+
+def instance_settings(problem: str, q: int, offset_set: tuple[int, ...], replica: int):
+    """
+    Un'istanza, costruita come nei lotti con offset casuali per linea (campaign_scale_random di main.py e main_cfl.py):
+    offset delle linee estratti da offset_set, lato della griglia m * n0 più le righe libere (D8), metodo finale.
+    """
+    if problem == "cpa":
+        rows, cols = cpa.random_boundary_offsets(q, offset_set, replica)
+        n0, base = cpa.BASE_GRID_SIDE, cpa._quadrant_settings(q, 0, replica)
+        method, seeds = cpa.WINDOW_METHOD, cpa._independent_seeds
+    else:
+        rows, cols = cfl.random_boundary_offsets(q, offset_set, replica)
+        n0, base = cfl.quadrant_side(problem), cfl._quadrant_settings(problem, q, 0, replica)
+        method, seeds = cfl.WINDOW_METHOD, cfl._independent_seeds
+    gaps = max(sum(-x for x in rows if x < 0), sum(-x for x in cols if x < 0))
+    label = "{" + ", ".join(str(o) for o in offset_set) + "}"
+    st = replace(base, grid_side=blocks_per_side(q) * n0 + gaps,
+                 family_params={"row_offsets": rows, "col_offsets": cols, "offset_set": label})
+    # metodo finale: finestre fisse M* (nb_max_size del runner) e average linkage con M* dentro le unioni
+    st = replace(st, **dict(method, improve_mode="fixed_window", partitioner="average_capped"))
+    return seeds([st])[0]
+
+
+def problem_settings(problem: str, q_list: list[int], probe: bool) -> list:
+    """Sonda: taglia all'esterno (crescente). Campagna: seed all'esterno, così ogni seed completo copre tutto."""
+    sets = offset_sets(problem, probe)
+    if probe:
+        return [instance_settings(problem, q, o, s) for q in sorted(q_list) for o in sets for s in PROBE_SEEDS]
+    return [instance_settings(problem, q, o, s) for s in CAMPAIGN_SEEDS for q in q_list for o in sets]
+
+
+def interleave(lists: dict[str, list]) -> list[tuple[str, object]]:
+    """Un run per problema a turno, nell'ordine di PROBLEMS; quando un problema finisce si continua con gli altri."""
+    out = []
+    for group in zip_longest(*[[(p, st) for st in lists[p]] for p in PROBLEMS if p in lists]):
+        out.extend(item for item in group if item is not None)
+    return out
+
+
+def check_threads(directory: str, threads: int):
+    """I run già presenti nella cartella devono avere lo stesso numero di thread."""
+    path = os.path.join(directory, "results.jsonl")
+    if os.path.isfile(path):
+        with open(path) as f:
+            found = {json.loads(line).get("threads") for line in f if line.strip()} - {None}
+        if found and found != {threads}:
+            raise SystemExit(f"{path} contiene run con thread {sorted(found)}, richiesti {threads}: non si mescolano.")
+
+
+def save_machine(directory: str, threads: int):
+    """machine.json dello stress test, più la RAM totale (Linux)."""
+    save_machine_info(directory, threads)
+    path = os.path.join(directory, "machine.json")
+    with open(path) as f:
+        info = json.load(f)
+    info["ram_gb"] = None
+    if os.path.isfile("/proc/meminfo"):
+        with open("/proc/meminfo") as f:
+            kb = next((int(line.split()[1]) for line in f if line.startswith("MemTotal")), None)
+        info["ram_gb"] = round(kb / 1024 ** 2, 1) if kb else None
+    with open(path, "w") as f:
+        json.dump(info, f, indent=2)
+
+
+def killed_sizes(directory: str) -> list[int]:
+    """Taglie con un run ucciso (probabile memoria esaurita) già registrato nella cartella."""
+    path = os.path.join(directory, "results.jsonl")
+    if not os.path.isfile(path):
+        return []
+    with open(path) as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    return [r["n_quadrants"] for r in rows if (r.get("error") or "").startswith("processo del run ucciso")]
+
+
+def run_batch(items: list[tuple[str, object]], probe: bool, threads: int = THREADS, root: str = "results",
+              base_time: float = BASE_TIME, phase0_time_limit: float = PHASE0_TIME_LIMIT,
+              nodefile_gb: float | None = NODEFILE_GB, verbose: bool = True) -> None:
+    """
+    Esegue i run nell'ordine dato, ognuno in un processo figlio. Nella sonda, dopo un run ucciso per memoria le taglie
+    uguali o più grandi dello stesso problema si saltano (Task 11.5: se la memoria non basta si scende di taglia).
+    root, base_time, phase0_time_limit: diversi dai valori veri solo nelle prove locali.
+    """
+    dirs = {p: out_dir(p, probe, root) for p in {p for p, _ in items}}
+    for p, d in dirs.items():
+        check_threads(d, threads)
+        save_machine(d, threads)
+    limit = {p: min(killed_sizes(d), default=None) for p, d in dirs.items()}
+    gurobi_params = {"NodefileStart": nodefile_gb} if nodefile_gb is not None else None
+    n = len(items)
+    for i, (p, st) in enumerate(items, start=1):
+        if probe and limit[p] is not None and st.n_quadrants >= limit[p]:
+            print(f"[{p} {i}/{n}]  q={st.n_quadrants} saltata: a q={limit[p]} un run è stato ucciso (memoria)")
+            continue
+        runner_cls = MCPA_Runner if p == "cpa" else CFL_Runner
+        runner_kwargs = dict(out_dir=dirs[p], threads=threads, nb_max_size=m_star(p), verbose=verbose)
+        label = f"{p} q={st.n_quadrants} {st.family_params['offset_set']}  {i}/{n}"
+        outcome = run_regime_isolated(runner_cls, runner_kwargs, st, label=label, machine=MACHINE, base_time=base_time,
+                                      phase0_time_limit=phase0_time_limit, gurobi_params=gurobi_params)
+        if outcome == "interrupted":
+            raise SystemExit("run interrotto: lotto fermato (alla ripresa il run si rifà)")
+        if outcome == "failed":
+            limit[p] = min(killed_sizes(dirs[p]), default=None)
+
+
+def parse_q(values: list[str]) -> dict[str, list[int]]:
+    """--q cpa=100,144 ss=196 -> {"cpa": [100, 144], "ss": [196]}"""
+    out = {}
+    for v in values:
+        problem, _, sizes = v.partition("=")
+        if problem not in PROBLEMS or not sizes:
+            raise SystemExit(f"--q: '{v}' non valido (formato problema=q1,q2, problemi {PROBLEMS})")
+        out[problem] = [int(x) for x in sizes.split(",")]
+    return out
+
+
+if __name__ == "__main__":
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))    # i percorsi dei risultati sono relativi a code/
+    parser = argparse.ArgumentParser(description="Prova di scala a parità di tempo (Task 11)")
+    parser.add_argument("--probe", action="store_true", help="sonda (Task 11.5/11.6) invece della campagna")
+    parser.add_argument("--problems", nargs="*", default=list(PROBLEMS), help="cpa, ss, sd (default: tutti)")
+    parser.add_argument("--q", nargs="*", default=None, help="taglie per problema, es. cpa=100,144 ss=196 (sostituiscono quelle di default)")
+    parser.add_argument("--threads", type=int, default=THREADS, help=f"thread di Gurobi (default: {THREADS})")
+    args = parser.parse_args()
+    invalid = [p for p in args.problems if p not in PROBLEMS]
+    if invalid:
+        parser.error(f"problemi non validi: {invalid}")
+
+    q_by_problem = dict(PROBE_Q if args.probe else CAMPAIGN_Q)
+    if args.q is not None:
+        given = parse_q(args.q)
+        q_by_problem = {p: given.get(p) for p in PROBLEMS}     # con --q si fanno solo le taglie date
+    problems = [p for p in args.problems if q_by_problem.get(p)]
+    if not args.probe and not problems:
+        raise SystemExit("taglie della campagna non ancora fissate: CAMPAIGN_Q (dopo la sonda) oppure --q")
+    for p in problems:
+        bad = [q for q in q_by_problem[p] if blocks_per_side(q) ** 2 != q]
+        if bad:
+            raise SystemExit(f"{p}: q non quadrati perfetti {bad}")
+
+    check_license()
+    items = interleave({p: problem_settings(p, q_by_problem[p], args.probe) for p in problems})
+    print(f"{'sonda' if args.probe else 'campagna'}: {len(items)} run, problemi {problems}, taglie "
+          f"{ {p: q_by_problem[p] for p in problems} }, {args.threads} thread", flush=True)
+    run_batch(items, args.probe, threads=args.threads)
+    print("\nLotto concluso.")
