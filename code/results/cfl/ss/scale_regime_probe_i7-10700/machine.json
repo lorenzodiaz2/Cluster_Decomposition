@@ -5,6 +5,6 @@
   "system": "Linux",
   "python": "3.12.16",
   "gurobi": "13.0.2",
-  "code_version": "a7a1753",
+  "code_version": "b5a0a70",
   "ram_gb": 94.0
 }
