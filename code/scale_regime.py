@@ -8,6 +8,11 @@ il regime di tutti e tre si vede presto. Rilanciando riprende dai run non ancora
     python code/scale_regime.py --probe --q cpa=100 ss=144       # secondo passaggio: solo le taglie date (Task 11.6)
     python code/scale_regime.py                                  # campagna (Task 11.7), taglie in CAMPAIGN_Q
     python code/scale_regime.py --problems cpa sd                # solo alcuni problemi
+    python code/scale_regime.py --probe --variant lowcap         # varianti del Task 12 (cartelle a parte)
+
+Varianti (Task 12): "lowcap" capacità più bassa (CPA: nodi interni in {4, 5} e domanda per coppia in [3, 7], bilanciata
+per blocco; CFL: r = 2) con gli M* di sempre; "lowcap_lowm" la stessa capacità con M* più basso (regola p90 <= 2 s sulle
+curve degli stress test della macchina nuova) e blocchi di M* entità; "lowm" solo M* più basso.
 
 Istanze: blocco base della campagna A di ogni problema (M*, k, capacità), offset estratti per linea di confine da un
 insieme (un insieme con un solo valore dà l'offset uniforme), griglia allargata con gli offset negativi (D8: blocchi
@@ -16,6 +21,7 @@ obiettivo con budget 1800 s, passo a finestre fisse M*.
 """
 import argparse
 import json
+import math
 import os
 from dataclasses import replace
 from itertools import zip_longest
@@ -45,16 +51,74 @@ PROBE_SEEDS = range(1)
 CAMPAIGN_Q = {"cpa": None, "ss": None, "sd": None}
 CAMPAIGN_SEEDS = range(3)
 
+# varianti (Task 12, decisione del leader del 21/12/2026). M* basso: la taglia più grande prima della prima con p90 del
+# tempo del modello completo oltre 2 s, sulle curve degli stress test della macchina nuova (CPA c = 5, CFL r = 3); nel CPA
+# in coppie (M* in agenti = coppie * domanda media), nei CFL in clienti. I blocchi hanno M* entità alla stessa densità
+LOW_M = {"cpa": 115, "ss": 125, "sd": 275}
+LOW_CAPACITY = {"cpa": dict(resources_capacity=4, capacity_max=5, demand_min=3, demand_max=7),
+                "cfl": dict(capacity_ratio=2.0)}
+VARIANTS = {"lowcap": dict(low_capacity=True, low_m=False),
+            "lowcap_lowm": dict(low_capacity=True, low_m=True),
+            "lowm": dict(low_capacity=False, low_m=True)}
+# sonda delle varianti: una taglia per problema, con circa le stesse entità in tutto (M* di sempre: taglie già provate
+# nella sonda del Task 11, il gradino sotto la più grande per CPA e SS-CFL, la più grande per MS-CFL; M* basso: q con
+# circa le stesse entità)
+VARIANT_PROBE_Q = {"lowcap": {"cpa": [361], "ss": [441], "sd": [169]},
+                   "lowcap_lowm": {"cpa": [441], "ss": [529], "sd": [256]},
+                   "lowm": {"cpa": [441], "ss": [529], "sd": [256]}}
+
 NODEFILE_GB = cpa.SCALE_NODEFILE_GB     # come nei lotti di scala: oltre questa soglia i nodi dell'albero vanno su disco
 
 
-def out_dir(problem: str, probe: bool, root: str = "results") -> str:
+def out_dir(problem: str, probe: bool, root: str = "results", variant: str | None = None) -> str:
     base = os.path.join(root, "mcpa") if problem == "cpa" else os.path.join(root, "cfl", problem)
-    return os.path.join(base, f"scale_regime{'_probe' if probe else ''}_{MACHINE}")
+    return os.path.join(base, f"scale_regime{'_probe' if probe else ''}{'_' + variant if variant else ''}_{MACHINE}")
 
 
-def m_star(problem: str) -> int:
-    return cpa.M_STAR if problem == "cpa" else cfl.M_STAR[problem]
+def block_entities(problem: str, variant: str | None = None) -> int:
+    """Entità per blocco: coppie OD nel CPA, clienti nei CFL."""
+    if variant and VARIANTS[variant]["low_m"]:
+        return LOW_M[problem]
+    return cpa.N_PAIRS_BASE if problem == "cpa" else cfl.M_STAR[problem]
+
+
+def m_star(problem: str, variant: str | None = None) -> int:
+    """M* nell'unità della partizione: agenti nel CPA (coppie per domanda media), clienti nei CFL."""
+    if not variant:
+        return cpa.M_STAR if problem == "cpa" else cfl.M_STAR[problem]
+    n = block_entities(problem, variant)
+    if problem != "cpa":
+        return n
+    c = LOW_CAPACITY["cpa"] if VARIANTS[variant]["low_capacity"] else dict(demand_min=5, demand_max=5)
+    return n * (c["demand_min"] + c["demand_max"]) // 2
+
+
+def quadrant_side(problem: str, variant: str | None = None) -> int:
+    """Lato del blocco n0, alla densità di sempre (CPA: N_PAIRS_BASE coppie su BASE_GRID_SIDE², CFL: DENSITY)."""
+    if not variant:
+        return cpa.BASE_GRID_SIDE if problem == "cpa" else cfl.quadrant_side(problem)
+    n = block_entities(problem, variant)
+    if problem == "cpa":
+        return round(math.sqrt(n * cpa.BASE_GRID_SIDE ** 2 / cpa.N_PAIRS_BASE))
+    return math.ceil(math.sqrt(n / cfl.DENSITY))
+
+
+def variant_params(problem: str, variant: str | None) -> tuple[dict, dict]:
+    """(campi delle impostazioni, chiavi in più di family_params) della variante; vuoti senza variante."""
+    if not variant:
+        return {}, {}
+    v, n, m = VARIANTS[variant], block_entities(problem, variant), m_star(problem, variant)
+    if problem == "cpa":
+        kw, extra = dict(n_pairs_per_quadrant=n, max_cluster_size=m), {"scale_variant": variant}
+        if v["low_capacity"]:
+            c = LOW_CAPACITY["cpa"]
+            kw.update(resources_capacity=c["resources_capacity"], demand_min=c["demand_min"], demand_max=c["demand_max"])
+            extra.update(capacity_max=c["capacity_max"], demand_per_block="balanced")
+        return kw, extra
+    kw = dict(n_clients_per_quadrant=n, n_facilities_per_quadrant=cfl._n_facilities(n), max_cluster_size=m)
+    if v["low_capacity"]:
+        kw.update(LOW_CAPACITY["cfl"])
+    return kw, {"scale_variant": variant}
 
 
 def offset_sets(problem: str, probe: bool) -> list[tuple[int, ...]]:
@@ -62,34 +126,37 @@ def offset_sets(problem: str, probe: bool) -> list[tuple[int, ...]]:
     return (PROBE_SETS if probe else OFFSET_SETS)[key]
 
 
-def instance_settings(problem: str, q: int, offset_set: tuple[int, ...], replica: int):
+def instance_settings(problem: str, q: int, offset_set: tuple[int, ...], replica: int, variant: str | None = None):
     """
     Un'istanza, costruita come nei lotti con offset casuali per linea (campaign_scale_random di main.py e main_cfl.py):
     offset delle linee estratti da offset_set, lato della griglia m * n0 più le righe libere (D8), metodo finale.
+    Con una variante (Task 12) cambiano capacità, domanda (CPA) ed entità per blocco; senza, le istanze del Task 11.
     """
+    kw, extra = variant_params(problem, variant)
+    n0 = quadrant_side(problem, variant)
     if problem == "cpa":
         rows, cols = cpa.random_boundary_offsets(q, offset_set, replica)
-        n0, base = cpa.BASE_GRID_SIDE, cpa._quadrant_settings(q, 0, replica)
+        base = cpa._quadrant_settings(q, 0, replica, **kw)
         method, seeds = cpa.WINDOW_METHOD, cpa._independent_seeds
     else:
         rows, cols = cfl.random_boundary_offsets(q, offset_set, replica)
-        n0, base = cfl.quadrant_side(problem), cfl._quadrant_settings(problem, q, 0, replica)
+        base = cfl._quadrant_settings(problem, q, 0, replica, **kw)
         method, seeds = cfl.WINDOW_METHOD, cfl._independent_seeds
     gaps = max(sum(-x for x in rows if x < 0), sum(-x for x in cols if x < 0))
     label = "{" + ", ".join(str(o) for o in offset_set) + "}"
     st = replace(base, grid_side=blocks_per_side(q) * n0 + gaps,
-                 family_params={"row_offsets": rows, "col_offsets": cols, "offset_set": label})
+                 family_params={"row_offsets": rows, "col_offsets": cols, "offset_set": label, **extra})
     # metodo finale: finestre fisse M* (nb_max_size del runner) e average linkage con M* dentro le unioni
     st = replace(st, **dict(method, improve_mode="fixed_window", partitioner="average_capped"))
     return seeds([st])[0]
 
 
-def problem_settings(problem: str, q_list: list[int], probe: bool) -> list:
+def problem_settings(problem: str, q_list: list[int], probe: bool, variant: str | None = None) -> list:
     """Sonda: taglia all'esterno (crescente). Campagna: seed all'esterno, così ogni seed completo copre tutto."""
     sets = offset_sets(problem, probe)
     if probe:
-        return [instance_settings(problem, q, o, s) for q in sorted(q_list) for o in sets for s in PROBE_SEEDS]
-    return [instance_settings(problem, q, o, s) for s in CAMPAIGN_SEEDS for q in q_list for o in sets]
+        return [instance_settings(problem, q, o, s, variant) for q in sorted(q_list) for o in sets for s in PROBE_SEEDS]
+    return [instance_settings(problem, q, o, s, variant) for s in CAMPAIGN_SEEDS for q in q_list for o in sets]
 
 
 def interleave(lists: dict[str, list]) -> list[tuple[str, object]]:
@@ -137,13 +204,14 @@ def killed_sizes(directory: str) -> list[int]:
 
 def run_batch(items: list[tuple[str, object]], probe: bool, threads: int = THREADS, root: str = "results",
               base_time: float = BASE_TIME, phase0_time_limit: float = PHASE0_TIME_LIMIT,
-              nodefile_gb: float | None = NODEFILE_GB, verbose: bool = True) -> None:
+              nodefile_gb: float | None = NODEFILE_GB, verbose: bool = True, variant: str | None = None) -> None:
     """
     Esegue i run nell'ordine dato, ognuno in un processo figlio. Nella sonda, dopo un run ucciso per memoria le taglie
     uguali o più grandi dello stesso problema si saltano (Task 11.5: se la memoria non basta si scende di taglia).
-    root, base_time, phase0_time_limit: diversi dai valori veri solo nelle prove locali.
+    root, base_time, phase0_time_limit: diversi dai valori veri solo nelle prove locali. variant: cartelle e M* della
+    variante (le istanze in items devono essere della stessa variante).
     """
-    dirs = {p: out_dir(p, probe, root) for p in {p for p, _ in items}}
+    dirs = {p: out_dir(p, probe, root, variant) for p in {p for p, _ in items}}
     for p, d in dirs.items():
         check_threads(d, threads)
         save_machine(d, threads)
@@ -155,7 +223,7 @@ def run_batch(items: list[tuple[str, object]], probe: bool, threads: int = THREA
             print(f"[{p} {i}/{n}]  q={st.n_quadrants} saltata: a q={limit[p]} un run è stato ucciso (memoria)")
             continue
         runner_cls = MCPA_Runner if p == "cpa" else CFL_Runner
-        runner_kwargs = dict(out_dir=dirs[p], threads=threads, nb_max_size=m_star(p), verbose=verbose)
+        runner_kwargs = dict(out_dir=dirs[p], threads=threads, nb_max_size=m_star(p, variant), verbose=verbose)
         label = f"{p} q={st.n_quadrants} {st.family_params['offset_set']}  {i}/{n}"
         outcome = run_regime_isolated(runner_cls, runner_kwargs, st, label=label, machine=MACHINE, base_time=base_time,
                                       phase0_time_limit=phase0_time_limit, gurobi_params=gurobi_params)
@@ -183,12 +251,17 @@ if __name__ == "__main__":
     parser.add_argument("--problems", nargs="*", default=list(PROBLEMS), help="cpa, ss, sd (default: tutti)")
     parser.add_argument("--q", nargs="*", default=None, help="taglie per problema, es. cpa=100,144 ss=196 (sostituiscono quelle di default)")
     parser.add_argument("--threads", type=int, default=THREADS, help=f"thread di Gurobi (default: {THREADS})")
+    parser.add_argument("--variant", choices=list(VARIANTS), default=None,
+                        help="variante del Task 12 (default: nessuna, istanze del Task 11)")
     args = parser.parse_args()
     invalid = [p for p in args.problems if p not in PROBLEMS]
     if invalid:
         parser.error(f"problemi non validi: {invalid}")
 
-    q_by_problem = dict(PROBE_Q if args.probe else CAMPAIGN_Q)
+    if args.variant:
+        q_by_problem = dict(VARIANT_PROBE_Q[args.variant]) if args.probe else {p: None for p in PROBLEMS}
+    else:
+        q_by_problem = dict(PROBE_Q if args.probe else CAMPAIGN_Q)
     if args.q is not None:
         given = parse_q(args.q)
         q_by_problem = {p: given.get(p) for p in PROBLEMS}     # con --q si fanno solo le taglie date
@@ -201,8 +274,8 @@ if __name__ == "__main__":
             raise SystemExit(f"{p}: q non quadrati perfetti {bad}")
 
     check_license()
-    items = interleave({p: problem_settings(p, q_by_problem[p], args.probe) for p in problems})
-    print(f"{'sonda' if args.probe else 'campagna'}: {len(items)} run, problemi {problems}, taglie "
-          f"{ {p: q_by_problem[p] for p in problems} }, {args.threads} thread", flush=True)
-    run_batch(items, args.probe, threads=args.threads)
+    items = interleave({p: problem_settings(p, q_by_problem[p], args.probe, args.variant) for p in problems})
+    print(f"{'sonda' if args.probe else 'campagna'}{' ' + args.variant if args.variant else ''}: {len(items)} run, "
+          f"problemi {problems}, taglie { {p: q_by_problem[p] for p in problems} }, {args.threads} thread", flush=True)
+    run_batch(items, args.probe, threads=args.threads, variant=args.variant)
     print("\nLotto concluso.")

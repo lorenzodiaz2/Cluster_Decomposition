@@ -19,6 +19,7 @@ Uso (da code/):
     python analysis/scale_regime.py --probe
     python analysis/scale_regime.py
     python analysis/scale_regime.py --root <cartella> --csv <file.csv>    # cartella con mcpa/ e cfl/ (prove locali)
+    python analysis/scale_regime.py --probe --variant lowcap             # varianti del Task 12
 """
 import argparse
 import csv
@@ -35,10 +36,10 @@ MACHINE = "i7-10700"
 BASE_TIME = 1800
 
 
-def folder(problem: str, probe: bool, root: str, machine: str) -> str:
+def folder(problem: str, probe: bool, root: str, machine: str, variant: str | None = None) -> str:
     # come scale_regime.out_dir (non importato: quello carica tutto il codice dei problemi)
     base = os.path.join(root, "mcpa") if problem == "cpa" else os.path.join(root, "cfl", problem)
-    return os.path.join(base, f"scale_regime{'_probe' if probe else ''}_{machine}")
+    return os.path.join(base, f"scale_regime{'_probe' if probe else ''}{'_' + variant if variant else ''}_{machine}")
 
 
 def analyse_run(r: dict, seq: list[tuple[float, float]]) -> dict:
@@ -115,11 +116,12 @@ def main():
     parser.add_argument("--root", default="results", help="cartella dei risultati (default: results)")
     parser.add_argument("--machine", default=MACHINE)
     parser.add_argument("--csv", default=None, help="scrive qui anche una riga per run")
+    parser.add_argument("--variant", default=None, help="variante del Task 12 (lowcap, lowcap_lowm, lowm)")
     args = parser.parse_args()
 
     runs = []
     for p in PROBLEMS:
-        d = folder(p, args.probe, args.root, args.machine)
+        d = folder(p, args.probe, args.root, args.machine, args.variant)
         if not os.path.isfile(os.path.join(d, "results.jsonl")):
             print(f"{p}: nessun risultato in {d}")
             continue

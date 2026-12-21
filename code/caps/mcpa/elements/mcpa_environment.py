@@ -124,9 +124,37 @@ class MCPA_Environment(General_Environment):
                 start_id=0,
                 seen=set(),
             )
+            if self.family_params.get("demand_per_block") == "balanced":
+                self._balance_block_demands()
 
         self._set_capacities()
         self._start_parallel()
+
+    def _balance_block_demands(self):
+        """
+        Domanda bilanciata per blocco (family_params["demand_per_block"] = "balanced", prova di scala, Task 12): in ogni
+        quadrante le coppie ricevono, in ordine casuale, i valori demand_min, ..., demand_max ripetuti lo stesso numero di
+        volte. Ogni coppia ha quindi domanda uniforme in [demand_min, demand_max], ma ogni blocco porta esattamente
+        n * (demand_min + demand_max) / 2 agenti: con la domanda estratta coppia per coppia metà dei blocchi supererebbe
+        M* (che nel CPA si misura in agenti) e la partizione dovrebbe spezzarli. Gli agenti si rinumerano in ordine di
+        coppia; serve un numero di coppie per quadrante multiplo del numero di valori.
+        """
+        values = list(range(self.demand_min, self.demand_max + 1))
+        by_quadrant: dict[Quadrant, list[OD_Pair]] = defaultdict(list)
+        for od in self.elements:
+            by_quadrant[self.quadrant_by_element_id[od.id]].append(od)
+        demand = {}
+        for pairs in by_quadrant.values():      # ordine di inserimento: deterministico
+            if len(pairs) % len(values):
+                raise ValueError(f"domanda bilanciata: {len(pairs)} coppie nel quadrante, non multiplo di {len(values)}")
+            block = values * (len(pairs) // len(values))
+            self.rng.shuffle(block)
+            demand.update({od.id: d for od, d in zip(pairs, block)})
+        next_id = 0
+        for od in self.elements:
+            od.agents = [Agent(i) for i in range(next_id, next_id + demand[od.id])]
+            next_id += demand[od.id]
+        self._next_agent_id = next_id
 
     def _make_od_pair(self, quadrant: Quadrant, id_pair: int) -> OD_Pair:
         if self.family == "uniform":
