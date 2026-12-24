@@ -206,8 +206,9 @@ class MCPA_Environment(General_Environment):
         # capacity_max (facoltativo, prova di scala): capacità dei nodi interni intera e uniforme in
         # [resources_capacity, capacity_max]; si estrae dopo le coppie OD, quindi le coppie restano quelle dello stesso seed
         # capacity_per_node = "balanced" (Task 12.3): i valori resources_capacity, ..., capacity_max ripetuti lo stesso
-        # numero di volte sui nodi interni di tutta la griglia, in ordine casuale (i nodi in avanzo ricevono valori
-        # distinti estratti a caso): capacità media dei nodi interni fissata, come r nei CFL
+        # numero di volte sui nodi interni di ogni blocco, in ordine casuale (i nodi in avanzo ricevono valori distinti
+        # estratti a caso): capacità media dei nodi interni fissata blocco per blocco, come r nei CFL. Gruppi in
+        # _capacity_groups; con un solo blocco che copre la griglia (stress test) c'è un solo gruppo
         capacity_max = self.family_params.get("capacity_max")
         balanced = self.family_params.get("capacity_per_node") == "balanced"
         if capacity_max is not None and (self.capacity_delta > 0 or capacity_max < self.resources_capacity):
@@ -224,18 +225,19 @@ class MCPA_Environment(General_Environment):
             self.G.nodes[od_pair.src]['capacity'] += k
             self.G.nodes[od_pair.dst]['capacity'] += k
 
-        balanced_values = None
+        balanced_capacity = None
         if balanced:
             values = list(range(self.resources_capacity, capacity_max + 1))
-            n_inner = sum(1 for v in V if v not in od_nodes)
-            balanced_values = values * (n_inner // len(values)) + self.rng.sample(values, n_inner % len(values))
-            self.rng.shuffle(balanced_values)
-            balanced_values = iter(balanced_values)
+            balanced_capacity = {}
+            for nodes in self._capacity_groups([v for v in V if v not in od_nodes]):
+                block = values * (len(nodes) // len(values)) + self.rng.sample(values, len(nodes) % len(values))
+                self.rng.shuffle(block)
+                balanced_capacity.update(zip(nodes, block))
 
         for v in V:
             if v not in od_nodes:
-                if balanced_values is not None:
-                    self.G.nodes[v]["capacity"] = next(balanced_values)
+                if balanced_capacity is not None:
+                    self.G.nodes[v]["capacity"] = balanced_capacity[v]
                 elif capacity_max is not None:
                     self.G.nodes[v]["capacity"] = self.rng.randint(self.resources_capacity, capacity_max)
                 elif self.capacity_delta > 0:
@@ -246,6 +248,26 @@ class MCPA_Environment(General_Environment):
             else:
                 # estremi OD: capacità aumentata fino a contenere i propri agenti, ma mai inferiore a quella base della rete
                 self.G.nodes[v]["capacity"] = max(self.resources_capacity, self.G.nodes[v]["capacity"])
+
+    def _capacity_groups(self, nodes: list) -> list[list]:
+        """
+        Gruppi di nodi per il bilanciamento della capacità (Task 12.3), ognuno nell'ordine di nodes: un gruppo per
+        blocco, nell'ordine di self.quadrants, poi i nodi che non stanno in nessun blocco (righe e colonne libere degli
+        offset negativi). Un nodo in più blocchi (offset positivi) va al blocco con il centro più vicino; a parità di
+        distanza al primo nell'ordine. Gruppi vuoti esclusi.
+        """
+        owner = {}      # nodo -> (distanza² dal centro, indice del blocco)
+        for idx, ((top, left), (bottom, right)) in enumerate(self.quadrants):
+            ci, cj = (top + bottom) / 2, (left + right) / 2
+            for i in range(top, bottom + 1):
+                for j in range(left, right + 1):
+                    d = (i - ci) ** 2 + (j - cj) ** 2
+                    if (i, j) not in owner or d < owner[(i, j)][0]:
+                        owner[(i, j)] = (d, idx)
+        groups: dict[int, list] = defaultdict(list)
+        for v in nodes:
+            groups[owner[v][1] if v in owner else len(self.quadrants)].append(v)
+        return [groups[k] for k in sorted(groups)]
 
 
     def solve_clusters(self):

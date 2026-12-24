@@ -66,8 +66,9 @@ VARIANTS = {"lowcap": dict(low_capacity=True, low_m=False),
 # CPA eterogeneo (Task 12.3, decisione del leader del 24/12/2026), solo CPA (i CFL hanno già domanda e capacità
 # eterogenee con il generatore di Cornuéjols): domanda per coppia in [1, 9] bilanciata per blocco, capacità dei nodi
 # interni in {4, 5} bilanciata (stress_test.CPA_HET); M* in coppie con la regola dei 10 s (taglia più grande prima
-# della prima con un blocco oltre 10 s) sullo stress test `cpa_het`: si fissa qui dopo lo stress test
-HET_PAIRS = None
+# della prima con un blocco oltre 10 s) sullo stress test `cpa_het` (110: a 115 coppie un blocco arriva a 11,7 s;
+# deciso dal leader il 24/12/2026). Non cambiarlo dopo il primo lancio: la cartella della variante non contiene M*
+HET_PAIRS = 110
 # sonda delle varianti: una taglia per problema, con circa le stesse entità in tutto (M* di sempre: taglie già provate
 # nella sonda del Task 11, il gradino sotto la più grande per CPA e SS-CFL, la più grande per MS-CFL; M* basso: q con
 # circa le stesse entità)
