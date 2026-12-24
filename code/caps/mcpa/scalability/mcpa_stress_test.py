@@ -89,8 +89,9 @@ from matplotlib import pyplot as plt
 from caps.mcpa.scalability.mcpa_runner import MCPA_Instance_Settings
 
 
-def _stress_seed(n_pairs: int, replica: int, capacity: int) -> int:
-    key = f"mcpa-stress-c{capacity}-{n_pairs}-{replica}"
+def _stress_seed(n_pairs: int, replica: int, capacity: int, variant: str = "") -> int:
+    # variant vuoto: seed di sempre; con domanda o capacità variabili la chiave cambia (istanze indipendenti)
+    key = f"mcpa-stress-c{capacity}{variant}-{n_pairs}-{replica}"
     return int(hashlib.sha1(key.encode()).hexdigest(), 16) % (2 ** 31)
 
 
@@ -117,6 +118,8 @@ def run_mcpa_stress_test(
     resources_capacity: int = 3,
     grid_side: int = 20,              # un quadrante della campagna (n0 = 20)
     demand: int = 5,                  # agenti per coppia OD
+    demand_range: tuple[int, int] | None = None,   # domanda variabile (Task 12.3): [min, max] bilanciata, media = demand
+    capacity_max: int | None = None,  # capacità dei nodi interni in [resources_capacity, capacity_max], bilanciata
     k: int = 10,
     n_start: int = 20,
     step: int = 5,
@@ -131,7 +134,19 @@ def run_mcpa_stress_test(
     """
     Una riga per run in stress_runs.csv (si riprende da dove ci si era fermati), riepilogo per dimensione in stress_summary.csv,
     grafici e stress_result.json. M* si sceglie guardando la curva (un punto ben prima del gomito).
+    Con demand_range e capacity_max (Task 12.3 di workflow/specs/scale-test.md) l'istanza è quella della variante "het"
+    della prova di scala: domanda bilanciata nel blocco (n * demand agenti esatti) e capacità bilanciata sui nodi interni.
     """
+    family_params, variant = {}, ""
+    if demand_range is not None:
+        if sum(demand_range) != 2 * demand:
+            raise ValueError(f"demand_range {demand_range}: la media deve essere demand = {demand}")
+        family_params["demand_per_block"] = "balanced"
+        variant += f"-d{demand_range[0]}-{demand_range[1]}"
+    if capacity_max is not None:
+        family_params.update(capacity_max=capacity_max, capacity_per_node="balanced")
+        variant += f"-cmax{capacity_max}"
+    d_min, d_max = demand_range if demand_range is not None else (demand, demand)
     os.makedirs(out_dir, exist_ok=True)
     runs_file = os.path.join(out_dir, "stress_runs.csv")
     if threads is not None:
@@ -153,10 +168,11 @@ def run_mcpa_stress_test(
                 break   # dimensione già in time limit: gli altri run non cambierebbero la curva
 
             st = MCPA_Instance_Settings(grid_side=grid_side, n_quadrants=1, n_pairs_per_quadrant=n, resources_capacity=resources_capacity,
-                                        offset=0, seed=_stress_seed(n, replica, resources_capacity), max_cluster_size=n * demand, k=k,
-                                        demand_min=demand, demand_max=demand)
+                                        offset=0, seed=_stress_seed(n, replica, resources_capacity, variant), max_cluster_size=n * demand, k=k,
+                                        demand_min=d_min, demand_max=d_max, family_params=dict(family_params))
             row = {"n_pairs": n, "n_agents": n * demand, "replica": replica, "seed": st.seed, "grid_side": grid_side,
-                   "resources_capacity": resources_capacity, "k": k, "time_limit": time_limit, "threads": threads,
+                   "resources_capacity": resources_capacity, **({"capacity_max": capacity_max, "demand_min": d_min,
+                                                                 "demand_max": d_max} if variant else {}), "k": k, "time_limit": time_limit, "threads": threads,
                    "status": None, "time": None, "model_time": None, "resolution_time": None, "n_resolutions": None,
                    "time_limit_reached": None, "UB": None, "LB": None, "mip_gap": None, "n_paths": None, "error": None}
             try:
@@ -202,7 +218,9 @@ def run_mcpa_stress_test(
     summary.to_csv(os.path.join(out_dir, "stress_summary.csv"), index=False)
     if len(summary):
         _save_mcpa_stress_plot(summary, out_dir)
-    result = {"stop_reason": stop_reason, "resources_capacity": resources_capacity, "grid_side": grid_side, "demand": demand, "k": k,
+    result = {"stop_reason": stop_reason, "resources_capacity": resources_capacity, "grid_side": grid_side, "demand": demand,
+              **({"demand_range": list(demand_range) if demand_range else None, "capacity_max": capacity_max,
+                  "balanced": True} if variant else {}), "k": k,
               "n_start": n_start, "step": step, "n_seeds": n_seeds, "tl_stop_runs": tl_stop_runs,
               "consecutive_tl_stop": consecutive_tl_stop, "time_limit": time_limit, "threads": threads}
     with open(os.path.join(out_dir, "stress_result.json"), "w") as f:

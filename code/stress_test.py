@@ -7,6 +7,7 @@ Usa le stesse funzioni e gli stessi parametri degli stress test di main.py e mai
     python code/stress_test.py                  # SS-CFL, poi MS-CFL, poi CPA
     python code/stress_test.py ss               # un problema solo (ss, sd, cpa)
     python code/stress_test.py --threads 16 --short     # confronto tra thread: cartelle proprie, fino a poco oltre M*
+    python code/stress_test.py cpa_het          # CPA con domanda 1-9 e capacità {4, 5} bilanciate (Task 12.3)
 """
 import argparse
 import json
@@ -29,15 +30,20 @@ from caps.mcpa.scalability.mcpa_stress_test import run_mcpa_stress_test
 MACHINE = "i7-10700"        # entra nel nome delle cartelle: i tempi di macchine diverse non si mescolano
 THREADS = 8                 # core fisici di questa macchina
 CPA_CAPACITY = 5            # capacità base della campagna A (confermata dal leader il 15/12/2026)
+# CPA eterogeneo (Task 12.3 di workflow/specs/scale-test.md, decisione del leader del 24/12/2026): domanda per coppia in
+# [1, 9] (media 5) bilanciata per blocco, capacità dei nodi interni in {4, 5} bilanciata (media 4,5); stessa istanza
+# della variante "het" di scale_regime.py
+CPA_HET = dict(resources_capacity=4, capacity_max=5, demand_range=(1, 9))
 
 OUT_DIRS = {
     "ss": f"results/cfl/ss/stress_test_r3_{MACHINE}",
     "sd": f"results/cfl/sd/stress_test_r3_{MACHINE}",
     "cpa": f"results/mcpa/stress_test_c{CPA_CAPACITY}_{MACHINE}",
+    "cpa_het": f"results/mcpa/stress_test_het_{MACHINE}",
 }
 
 # --short: ultima dimensione da provare, poco oltre M* (l'ultima completa negli stress test a 8 thread del 15/12/2026)
-SHORT_N_MAX = {"ss": 250, "sd": 500, "cpa": 150}
+SHORT_N_MAX = {"ss": 250, "sd": 500, "cpa": 150, "cpa_het": 150}
 
 
 def out_dir_for(problem: str, threads: int) -> str:
@@ -78,8 +84,10 @@ def run_stress(problem: str, out_dir: str, threads: int, **overrides):
     """overrides: solo per le prove locali su istanze piccole (n_start, n_max, n_seeds, time_limit...)."""
     check_threads(out_dir, threads)
     save_machine_info(out_dir, threads)
-    if problem == "cpa":
+    if problem in ("cpa", "cpa_het"):
         params = dict(resources_capacity=CPA_CAPACITY, grid_side=cpa.BASE_GRID_SIDE, k=cpa.K)
+        if problem == "cpa_het":
+            params.update(CPA_HET)
         return run_mcpa_stress_test(out_dir, threads=threads, **{**params, **overrides})
     cfg = cfl.STRESS[problem]
     params = dict(opening_cost_scale=cfl.OPENING_COST_SCALE, capacity_ratio=cfl.BASE_CAPACITY_RATIO, density=cfl.DENSITY,
@@ -91,7 +99,8 @@ def run_stress(problem: str, out_dir: str, threads: int, **overrides):
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))    # i percorsi dei risultati sono relativi a code/
     parser = argparse.ArgumentParser(description="Stress test per M* (senza campagne)")
-    parser.add_argument("problem", nargs="*", default=["ss", "sd", "cpa"], help="ss, sd, cpa (default: tutti, in quest'ordine)")
+    parser.add_argument("problem", nargs="*", default=["ss", "sd", "cpa"],
+                        help="ss, sd, cpa, cpa_het (default: ss, sd, cpa, in quest'ordine)")
     parser.add_argument("--threads", type=int, default=THREADS, help=f"thread di Gurobi (default: {THREADS})")
     parser.add_argument("--short", action="store_true", help=f"si ferma poco oltre M*: {SHORT_N_MAX}")
     args = parser.parse_args()

@@ -137,7 +137,8 @@ class MCPA_Environment(General_Environment):
         volte. Ogni coppia ha quindi domanda uniforme in [demand_min, demand_max], ma ogni blocco porta esattamente
         n * (demand_min + demand_max) / 2 agenti: con la domanda estratta coppia per coppia metà dei blocchi supererebbe
         M* (che nel CPA si misura in agenti) e la partizione dovrebbe spezzarli. Gli agenti si rinumerano in ordine di
-        coppia; serve un numero di coppie per quadrante multiplo del numero di valori.
+        coppia. Se il numero di coppie non è multiplo del numero di valori, le coppie in avanzo ricevono valori simmetrici
+        attorno alla media (la media, poi media - 1 e media + 1, ...), così il totale resta esatto (Task 12.3).
         """
         values = list(range(self.demand_min, self.demand_max + 1))
         by_quadrant: dict[Quadrant, list[OD_Pair]] = defaultdict(list)
@@ -145,9 +146,7 @@ class MCPA_Environment(General_Environment):
             by_quadrant[self.quadrant_by_element_id[od.id]].append(od)
         demand = {}
         for pairs in by_quadrant.values():      # ordine di inserimento: deterministico
-            if len(pairs) % len(values):
-                raise ValueError(f"domanda bilanciata: {len(pairs)} coppie nel quadrante, non multiplo di {len(values)}")
-            block = values * (len(pairs) // len(values))
+            block = values * (len(pairs) // len(values)) + self._symmetric_fill(len(pairs) % len(values))
             self.rng.shuffle(block)
             demand.update({od.id: d for od, d in zip(pairs, block)})
         next_id = 0
@@ -155,6 +154,24 @@ class MCPA_Environment(General_Environment):
             od.agents = [Agent(i) for i in range(next_id, next_id + demand[od.id])]
             next_id += demand[od.id]
         self._next_agent_id = next_id
+
+    def _symmetric_fill(self, r: int) -> list[int]:
+        """
+        r valori (r < numero di valori della domanda) con somma r * media: la media se r è dispari, poi coppie
+        media - j, media + j con j = 1, 2, ... Serve una media intera (demand_min + demand_max pari), se r > 0.
+        """
+        if r == 0:
+            return []
+        if (self.demand_min + self.demand_max) % 2:
+            raise ValueError(f"domanda bilanciata: {r} coppie in avanzo e media non intera "
+                             f"({self.demand_min}-{self.demand_max})")
+        mean = (self.demand_min + self.demand_max) // 2
+        out = [mean] if r % 2 else []
+        j = 1
+        while len(out) < r:
+            out += [mean - j, mean + j]
+            j += 1
+        return out
 
     def _make_od_pair(self, quadrant: Quadrant, id_pair: int) -> OD_Pair:
         if self.family == "uniform":
@@ -188,9 +205,15 @@ class MCPA_Environment(General_Environment):
     def _set_capacities(self):
         # capacity_max (facoltativo, prova di scala): capacità dei nodi interni intera e uniforme in
         # [resources_capacity, capacity_max]; si estrae dopo le coppie OD, quindi le coppie restano quelle dello stesso seed
+        # capacity_per_node = "balanced" (Task 12.3): i valori resources_capacity, ..., capacity_max ripetuti lo stesso
+        # numero di volte sui nodi interni di tutta la griglia, in ordine casuale (i nodi in avanzo ricevono valori
+        # distinti estratti a caso): capacità media dei nodi interni fissata, come r nei CFL
         capacity_max = self.family_params.get("capacity_max")
+        balanced = self.family_params.get("capacity_per_node") == "balanced"
         if capacity_max is not None and (self.capacity_delta > 0 or capacity_max < self.resources_capacity):
             raise ValueError("capacity_max richiede capacity_delta = 0 e capacity_max >= resources_capacity")
+        if balanced and capacity_max is None:
+            raise ValueError("capacity_per_node = 'balanced' richiede capacity_max")
         od_nodes = {node for od_pair in self.elements for node in (od_pair.src, od_pair.dst)}
         V = list(self.G.nodes)
         for v in V:
@@ -201,9 +224,19 @@ class MCPA_Environment(General_Environment):
             self.G.nodes[od_pair.src]['capacity'] += k
             self.G.nodes[od_pair.dst]['capacity'] += k
 
+        balanced_values = None
+        if balanced:
+            values = list(range(self.resources_capacity, capacity_max + 1))
+            n_inner = sum(1 for v in V if v not in od_nodes)
+            balanced_values = values * (n_inner // len(values)) + self.rng.sample(values, n_inner % len(values))
+            self.rng.shuffle(balanced_values)
+            balanced_values = iter(balanced_values)
+
         for v in V:
             if v not in od_nodes:
-                if capacity_max is not None:
+                if balanced_values is not None:
+                    self.G.nodes[v]["capacity"] = next(balanced_values)
+                elif capacity_max is not None:
                     self.G.nodes[v]["capacity"] = self.rng.randint(self.resources_capacity, capacity_max)
                 elif self.capacity_delta > 0:
                     delta = self.rng.randint(-self.capacity_delta, self.capacity_delta)
